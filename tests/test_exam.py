@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
@@ -45,6 +46,31 @@ class FakeLayerTest(unittest.TestCase):
                     self.assertEqual(got[0], verdict, got[1])
                     self.assertIn(why, got[1])
         self.assertEqual(by_name(MARK, None), [])
+
+    def test_opens_one_program_at_a_time(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.NamedTemporaryFile() as empty:
+            layer = Profile("fake", "1", "1", [sys.executable, os.path.join(HERE, "fake_layer.py"), MARK, "{exe}"], ["d3d11"], ["x86_64"], "no",
+                            {"FAKE_MODE": "alone", "FAKE_OPENING": os.path.join(tmp, "opening")})
+            with mock.patch.object(exam, "READ_AT_S", (0, 0.2)):
+                got = exam.exam(layer, "/", empty.name, ["offer_texture", "offer_buffer"], 3, 64, 1, 20, threading.Event(), 16384)
+        self.assertEqual({p: (r["verdict"], r["reason"]) for p, r in got.items()},
+                         {p: ("passes", "it gave the memory back") for p in ("offer_texture", "offer_buffer")})
+
+    def test_a_program_stuck_while_opening_does_not_stop_the_rest(self):
+        with mock.patch.object(exam, "OPENING_MAX_S", 0.2), ThreadPoolExecutor(3) as pool:
+            begun = time.monotonic()
+            got = list(pool.map(lambda _: run("stuck", 2), range(3)))
+        self.assertEqual({v for v, _ in got}, {"inconclusive"})
+        self.assertLess(time.monotonic() - begun, 5, "se esperaron unas a otras el plazo entero")
+
+    def test_a_card_that_cannot_run_does_not_block_the_next(self):
+        layer = Profile("fake", "1", "1", [sys.executable, "{exe}"], ["d3d11"], ["x86_64"], "no", {"FAKE_MODE": "with\0null"})
+        with tempfile.NamedTemporaryFile() as empty, self.assertRaises(ValueError):
+            exam.run_once(layer, "/", empty.name, "offer_texture", 64, 1, 5, threading.Event())
+        free = exam.OPENING.acquire(timeout=0)
+        if free:
+            exam.OPENING.release()
+        self.assertTrue(free)
 
     def test_interrupted_run_closes_what_it_opened(self):
         stop = threading.Event()

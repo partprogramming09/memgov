@@ -65,6 +65,8 @@ def judge(probe, size_mb, steps, ram_mb):
     if probe == "budget":
         return _budget(steps["budget"], ram_mb)
     if reloads:
+        if steps["empty"].get("restless"):
+            return UNKNOWN, t("the memory use never settled before releasing")
         return _reload(steps["empty"]["mb"][-1], steps["filled"], size_mb)
 
     released, back = steps["released"], steps.get("restored")

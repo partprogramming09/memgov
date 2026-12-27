@@ -131,6 +131,8 @@ To see whether a game adapts to a smaller Mac, measure it twice, the second time
 | `practice_game.exe d3d11 keep 60` | `release --from-s 15` says `barely releases` |
 | `practice_game.exe d3d11 stream 60` | `release --from-s 15` says `releases` |
 
+To check the exam itself, `python3 probes/check_exam.py --target <card> --root <installation>` runs it with 28 planted cases: layers that lie, change one pixel, never release or refuse, which must be noticed, and odd but healthy ones, which must not be blamed. It takes about 4 minutes and ends with `28 of 28 as expected`; a layer without DirectX 12 has fewer.
+
 ## What memgov cannot tell you
 
 - That memory **caused** a stutter. It only sees that both happened together.

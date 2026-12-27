@@ -11,6 +11,7 @@ Input → transformation → output: a layer and a program → what it did, and 
 | Piece | Does | Does not |
 |---|---|---|
 | `probes/exam.cpp` | asks for memory, fills it, lets it go; writes each step | decide whether that is right |
+| `probes/planted.cpp` | the same exam with a planted fault between it and the layer, for `probes/check_exam.py` | judge a layer |
 | `probes/` (the rest) | programs with known numbers, to test memgov itself | measure |
 | `wrapper/dxgi.cpp` | sits between game and layer; notes frames and pieces | change an answer, except the simulated limit |
 | `memgov/macos.py` | reads memory, swap and pressure from macOS | enter the process |

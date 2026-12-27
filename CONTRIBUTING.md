@@ -4,9 +4,10 @@
 2. Compile with `make CXX=<llvm-mingw clang++>` and run `make test`. Python 3.9 with no packages must keep working.
 3. A bug starts with the test that shows it. A new rule needs a healthy case that must not raise an alarm.
 4. After touching `wrapper/`, run `known_frames.exe` (600 frames) and `known_memory.exe` (193 MB created, 144 destroyed) in a real layer, each with `d3d11` and `d3d12`.
-5. Write messages in English with `t()` or `tr()` and add the Spanish one to `memgov/es.py`; a test finds the ones that are missing.
-6. Small commits with [Conventional Commits](https://www.conventionalcommits.org/) messages. If behaviour changes, update the guides and the [CHANGELOG](CHANGELOG.md).
-7. The comments in the code are in Spanish; yours can be in English.
+5. After touching `probes/exam.cpp`, `memgov/exam.py` or `memgov/verdict.py`, run `probes/check_exam.py` in a real layer: every case as expected.
+6. Write messages in English with `t()` or `tr()` and add the Spanish one to `memgov/es.py`; a test finds the ones that are missing.
+7. Small commits with [Conventional Commits](https://www.conventionalcommits.org/) messages. If behaviour changes, update the guides and the [CHANGELOG](CHANGELOG.md).
+8. The comments in the code are in Spanish; yours can be in English.
 
 ## Add a layer
 

@@ -207,7 +207,7 @@ int Offer(UINT parts, bool texture) {
   if (SUCCEEDED(hr)) {
     ComPtr<ID3D11Resource> staging = gpu.Make(texture, true, nullptr);
     for (UINT i = 0; i < parts; i++) {
-      answered += lost[i] == TRUE || lost[i] == FALSE;
+      answered += lost[i] != kUntouched;
       if (lost[i] != FALSE)
         continue;
       gpu.context->CopyResource(staging.Get(), kept[i].Get());

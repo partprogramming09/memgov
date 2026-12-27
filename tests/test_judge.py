@@ -59,10 +59,34 @@ class JudgeTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(judge(f, samples(f[-1])).stutters, [])
 
+    def test_how_late_a_frame_must_be(self):
+        for step, late, found in ((8.0, 32.0, 0), (8.0, 33.0, 1), (16.0, 39.0, 0), (16.0, 40.0, 1)):
+            with self.subTest(step=step, late=late):
+                f = frames({200: late}, step=step)
+                self.assertEqual(len(judge(f, samples(f[-1])).stutters), found)
+
+    def test_missing_readings_never_accuse_nor_clear(self):
+        f = frames({200: 500.0})
+        at = f[199]
+        full = samples(f[-1], [(at, at + 500)])
+        last = next(i for i, s in enumerate(full) if s.t_ms >= at + 500)
+        cases = [
+            ("readings every 250 ms are enough", samples(f[-1], [(at, at + 500)], every=250), "coincides"),
+            ("readings every 251 ms are not", samples(f[-1], [(at, at + 500)], every=251), "inconclusive"),
+            ("one gap in the middle", [s for s in full if not at + 100 < s.t_ms < at + 400], "inconclusive"),
+            ("the first reading is the one before the stall", [s for s in full if s.t_ms > at - 50], "coincides"),
+            ("the readings begin inside the stall", [s for s in full if s.t_ms > at], "inconclusive"),
+            ("swap right after the stall", samples(f[-1], [(at + 510, at + 530)], every=5), "does not coincide"),
+            ("the disk of the last one is unknown", [s._replace(disk_bytes=None) if i == last else s for i, s in enumerate(full)], "inconclusive"),
+        ]
+        for name, s, expected in cases:
+            with self.subTest(name):
+                self.assertEqual([x.label for x in judge(f, s).stutters], [expected])
+
     def test_too_few_frames_is_inconclusive(self):
-        for n in (0, 1, 50):
+        for n, enough in ((0, False), (1, False), (61, False), (62, True)):
             with self.subTest(n):
-                self.assertFalse(judge(frames(count=n) if n else [], []).enough)
+                self.assertEqual(judge(frames(count=n) if n else [], []).enough, enough)
 
 
 if __name__ == "__main__":

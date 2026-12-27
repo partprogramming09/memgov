@@ -45,6 +45,13 @@ class DocsTest(unittest.TestCase):
                 with self.subTest(page=page, link=link):
                     self.assertTrue(os.path.exists(os.path.join(ROOT, os.path.dirname(page), link)))
 
+    def test_public_pages_name_only_files_that_are_published(self):
+        for page in ("README.md", "ARCHITECTURE.md", "CONTRIBUTING.md", "CHANGELOG.md", "docs/guides/use-in-your-project.md", "docs/guides/use-from-an-agent.md", "docs/guides/report-format.md"):
+            for path in re.findall(r"(?<![\w/.])((?:tools|probes|examples|layers|routes|memgov|wrapper)/[\w./-]+\.(?:py|sh|cpp|json))", read(page)):
+                with self.subTest(page=page, path=path):
+                    self.assertFalse(path.startswith("tools/"), "tools/ no va en la copia pública")
+                    self.assertTrue(os.path.exists(os.path.join(ROOT, path)))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,6 +13,18 @@ if mode == "orphan" and os.fork():
     os._exit(0)
 
 
+if mode == "stuck":
+    time.sleep(60)
+if mode == "alone":
+    # como el Wine que se cuelga si dos programas arrancan a la vez
+    try:
+        os.mkdir(os.environ["FAKE_OPENING"])
+    except FileExistsError:
+        os._exit(9)
+    time.sleep(0.3)
+    os.rmdir(os.environ["FAKE_OPENING"])
+
+
 def send(step, wait=True, **fields):
     global turn
     with open(f"{folder}/out.jsonl", "a") as f:

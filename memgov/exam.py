@@ -21,6 +21,9 @@ from .verdict import (KEPT, OK, PROBES, UNKNOWN, MessageError, NotComparable, ch
 EXAM = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "build", "exam.exe")
 # más a la vez harían que unas pruebas retrasaran a otras
 AT_ONCE = 3
+# hay Wine que se cuelga si varios programas arrancan a la vez (medido: 10 de 118 aperturas de tres; de uno en uno, 0 de 100);
+# pasado el máximo se deja abrir al siguiente, para que uno atascado no frene a los demás
+OPENING, OPENING_MAX_S = threading.Lock(), 20
 READ_AT_S = (0, 1, 5)
 # hay capas que sueltan los restos de la carga varios segundos después: contarlos sería regalarles un «devolvió»
 READ_EVERY_S, STEADY_READS, STEADY_MB, STEADY_MAX_S = 1, 7, 2, 25
@@ -73,6 +76,14 @@ def follow(read, wait, read_at, enough=None):
     return seen, at
 
 
+def wait_turn(stop):
+    """Espera a que nadie esté abriendo → si le llegó el turno; False si se interrumpió antes."""
+    while not stop.is_set():
+        if OPENING.acquire(timeout=0.05):
+            return True
+    return False
+
+
 def run_once(profile, root, exam, probe, size_mb, seed, timeout, stop, read_at=READ_AT_S):
     """→ ({paso: mensaje con `mb`}, motivo si no terminó)"""
     with tempfile.TemporaryDirectory() as tmp:
@@ -82,15 +93,29 @@ def run_once(profile, root, exam, probe, size_mb, seed, timeout, stop, read_at=R
         shutil.copy(exam, exe)
         command = profile.command(root, exe) + [probe, "Z:" + tmp.replace("/", "\\"), str(size_mb), str(seed)]
         pids = lambda: macos.pids_running(name, {os.getpid()})
-        begun, steps, turns, found = time.monotonic(), {}, 0, []
+        steps, turns, found = {}, 0, []
         measuring, gone, reloading = 0, None, []
 
         def read():
             sizes = [u[0] for u in map(macos.usage, found) if u]
             return max(sizes) if sizes else None
 
-        game = subprocess.Popen(command, env={**os.environ, **profile.environment(root)}, cwd=tmp, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        if not wait_turn(stop):
+            return steps, INTERRUPTED
+        opening, begun = True, time.monotonic()
+
+        def opened():
+            nonlocal opening
+            if opening:
+                opening = False
+                OPENING.release()
+
+        try:
+            game = subprocess.Popen(command, env={**os.environ, **profile.environment(root)}, cwd=tmp, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        except BaseException:
+            opened()
+            raise
         try:
             while True:
                 if stop.is_set():
@@ -99,6 +124,8 @@ def run_once(profile, root, exam, probe, size_mb, seed, timeout, stop, read_at=R
                 if os.path.exists(out):
                     with open(out, encoding="utf-8", errors="replace") as f:
                         lines = f.read().split("\n")[:-1]
+                if lines or time.monotonic() - begun > OPENING_MAX_S:
+                    opened()
                 if probe.startswith("reload") and "empty" in steps and "filled" not in steps:
                     reloading.append(read())
                 if len(lines) <= len(steps):
@@ -143,6 +170,7 @@ def run_once(profile, root, exam, probe, size_mb, seed, timeout, stop, read_at=R
                     with open(os.path.join(tmp, f"go{turns}"), "w"):
                         pass
         finally:
+            opened()
             if "done" in steps:
                 try:
                     # el lanzador de CrossOver tarda unos 8 s en irse después de la prueba

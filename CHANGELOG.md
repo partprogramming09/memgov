@@ -2,6 +2,19 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.1] - 2026-12-27
+
+The exam is more reliable. A baseline saved with 0.4.0 is refused: save a new one.
+
+### Added
+- `probes/check_exam.py`: checks the exam itself on a real layer, with 28 planted cases: faults it must notice, and odd but healthy layers it must not blame.
+
+### Fixed
+- `memgov exam` opens its programs one at a time. Opening three at once sometimes hung the Wine of FineWine, and those probes ended as `inconclusive`.
+- `memgov exam` no longer blames a layer that answers "yes, it was lost" with a value other than 1, which Windows allows. No layer tested does it.
+- The change of level probes say `inconclusive` when the memory use never settled before starting, instead of `improvable`.
+- A card that cannot be launched no longer leaves the other probes waiting forever.
+
 ## [0.4.0] - 2026-12-27
 
 First public version.

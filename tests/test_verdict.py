@@ -47,6 +47,34 @@ class JudgeTest(unittest.TestCase):
                 self.assertEqual(got[0], verdict)
                 self.assertIn(why, got[1])
 
+    def test_answers_that_do_not_blame_the_layer(self):
+        for codes, verdict in (((0x80004001, 0x80004002, 0x887A0004, 0x80070032), V.ABSENT),
+                               ((0x8007000E, 0x80070008, 0x800705AF, 0x887A0005, 0x887A0006, 0x887A0007), V.UNKNOWN)):
+            for hr in codes:
+                with self.subTest(hex(hr)):
+                    self.assertEqual(V.judge("offer_texture", 256, steps(hr=hr, back=False), 16384)[0], verdict)
+                    self.assertEqual(V.judge("offer_texture", 256, steps(restore_hr=hr), 16384)[0], verdict)
+
+    def test_exact_limits(self):
+        # con 160 MB, el 90 % son 144 y el 10 % son 16
+        cases = [
+            ("offer_texture", steps(empty=10, filled=154, after=10), V.OK, "gave"),
+            ("offer_texture", steps(empty=10, filled=170, after=26), V.OK, "gave"),
+            ("offer_texture", steps(empty=10, filled=170, after=27), V.UNKNOWN, "a part"),
+            ("offer_texture", steps(empty=10, filled=170, after=154), V.BETTER, "gives nothing back"),
+            ("offer_texture", steps(empty=300, filled=400, after=300), V.UNKNOWN, "(+100 MB)"),
+            ("destroy11", steps(empty=10, filled=170, after=26, back=False), V.OK, "gave"),
+            ("destroy11", steps(empty=10, filled=170, after=27, back=False), V.BETTER, "keeps 17"),
+            # bajar 2 MB en el último tramo todavía es bajar; 1 MB es ruido
+            ("destroy11", steps(back=False, slow=[300, 102, 101, 101, 101, 100]), V.UNKNOWN, "slowly"),
+            ("destroy11", steps(back=False, slow=[300, 101, 101, 101, 101, 100]), V.BETTER, "keeps 90"),
+        ]
+        for probe, s, verdict, why in cases:
+            with self.subTest(probe=probe, s=s):
+                got = V.judge(probe, 160, s, 16384)
+                self.assertEqual(got[0], verdict)
+                self.assertIn(why, got[1])
+
     def test_a_broken_exam_never_blames_the_layer(self):
         for s in ({}, {"empty": {"mb": [1]}}, {"error": {"what": "CreateTexture2D", "hr": 0x8007000E}},
                   {k: v for k, v in steps(answered=0).items() if k != "done"},
@@ -60,7 +88,7 @@ class JudgeTest(unittest.TestCase):
 
     def test_budget(self):
         for change, verdict in (({}, V.OK), ({"budget_mb": 0}, V.BROKEN), ({"hr": E_INVALIDARG}, V.BROKEN), ({"hr": E_NOTIMPL}, V.ABSENT),
-                                ({"budget_mb": 24248}, V.BETTER), ({"notice_hr": E_NOTIMPL}, V.ABSENT),
+                                ({"budget_mb": 16384}, V.OK), ({"budget_mb": 24248}, V.BETTER), ({"notice_hr": E_NOTIMPL}, V.ABSENT),
                                 ({"budget_mb": 24248, "notice_hr": E_INVALIDARG}, V.BROKEN), ({"notice_hr": 168}, V.OK)):
             with self.subTest(change):
                 s = {"budget": {"hr": 0, "budget_mb": 8000, "notice_hr": 0, **change}, "done": {}}
@@ -85,9 +113,15 @@ class MessageTest(unittest.TestCase):
             with self.subTest(bad), self.assertRaises(V.MessageError):
                 V.check(bad, "budget")
 
+    def test_error_says_what_failed(self):
+        error = {"v": 1, "probe": "budget", "step": "error", "hr": 1, "what": "Map"}
+        self.assertEqual(V.check(error, "budget"), "error")
+        with self.assertRaises(V.MessageError):
+            V.check({**error, "what": 7}, "budget")
+
     def test_wine_version_is_text(self):
         done = {"v": 1, "probe": "budget", "step": "done", "wine": "11.0"}
-        for good in ("11.0", "12.0-rc1", ""):
+        for good in ("11.0", "12.0-rc1", "", "x" * 64):
             self.assertEqual(V.check({**done, "wine": good}, "budget"), "done")
         for bad in (11, None, ["11.0"], "x" * 65):
             with self.subTest(bad), self.assertRaises(V.MessageError):
@@ -109,7 +143,8 @@ class DiffTest(unittest.TestCase):
         self.assertEqual(len(V.diff(self.A, b)[1]), 1)
 
     def test_warns_about_weak_reports(self):
-        for change in ({"interrupted": True}, {"runs": 1}):
+        self.assertEqual(V.diff(self.A, {**self.A, "runs": 3})[1], [])
+        for change in ({"interrupted": True}, {"runs": 2}, {"mac": {**self.A["mac"], "battery": True}}):
             with self.subTest(change):
                 self.assertEqual(len(V.diff(self.A, {**self.A, **change})[1]), 1)
 
@@ -130,13 +165,17 @@ class DiffTest(unittest.TestCase):
 
 class ReloadTest(unittest.TestCase):
     def test_tells_old_levels_from_what_a_healthy_layer_keeps(self):
-        for size, live, peak, verdict in ((256, 276, 340, V.OK), (256, 276, 404, V.OK), (256, 276, 405, V.BETTER), (512, 540, 1113, V.BETTER), (256, 276, 270, V.OK),
+        for size, live, peak, verdict in ((256, 276, 340, V.OK), (256, 276, 404, V.OK), (256, 276, 405, V.BETTER), (512, 540, 1113, V.BETTER), (256, 276, 270, V.OK), (512, 540, 788, V.OK), (512, 540, 789, V.BETTER),
                                           # 64 MB guardados para la siguiente carga no son un nivel viejo, por pequeña que sea la prueba
                                           (16, 100, 100, V.OK), (256, 100, 700, V.UNKNOWN), (256, None, 700, V.UNKNOWN), (256, 276, None, V.UNKNOWN)):
             with self.subTest(size=size, live=live, peak=peak):
                 steps = {"empty": {"mb": [90, 20]}, "filled": {"mb": [live], "peak_mb": peak}, "done": {}}
                 self.assertEqual(V.judge("reload11", size, steps, 16384)[0], verdict)
         self.assertEqual(V.judge("reload11", 256, {"empty": {"mb": [20]}}, 16384)[0], V.UNKNOWN)
+        moving = {"empty": {"mb": [20], "restless": True}, "filled": {"mb": [276], "peak_mb": 700}, "done": {}}
+        self.assertEqual(V.judge("reload11", 256, moving, 16384)[0], V.UNKNOWN)
+        busy = {"empty": {"mb": [300]}, "filled": {"mb": [400], "peak_mb": 900}, "done": {}}
+        self.assertIn("(+100 MB)", V.judge("reload11", 256, busy, 16384)[1])
 
 
 class GateTest(unittest.TestCase):

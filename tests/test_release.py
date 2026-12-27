@@ -45,6 +45,14 @@ class ReleaseTest(unittest.TestCase):
             with self.subTest(name), self.assertRaises(NotAnswered):
                 released(r, start)
 
+    def test_what_the_person_reads(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()) as said:
+            path = os.path.join(tmp, "r.json")
+            with open(path, "w") as f:
+                json.dump(report([[20.0, 1000, 0], [40.0, 1250, 250]], evicted=1), f)
+            self.assertEqual(main(["--from-s", "20", path]), 0)
+        self.assertIn("releases: in 20.0 s it destroyed 250 MB; it held 1000 MB at once (25 %); at some point it lent", said.getvalue())
+
     def test_exit_code_of_an_unreadable_report(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "r.json")
