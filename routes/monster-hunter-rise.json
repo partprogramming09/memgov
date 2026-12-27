@@ -1,0 +1,11 @@
+{
+ "note": "Enters the village with the first character and stands still. The game must be in a window: in full screen it looks black on the virtual screen. Loading uses fixed waits because the picture can stand still for a long time. The texts it waits for are those of the Spanish version.",
+ "focus": [0.5, 0.5],
+ "start": [
+  {"text": "autoguardado"}, {"click": [0.5, 0.5]}, {"key": "f"},
+  {"text": "Pulsa cualquier"}, {"wait": 4}, {"key": "f"}, {"text": "Continuar"},
+  {"wait": 3}, {"key": "f"}, {"text": "Elegir personaje"},
+  {"wait": 2}, {"key": "f"}, {"wait": 120}
+ ],
+ "loop": [{"wait": 20}]
+}

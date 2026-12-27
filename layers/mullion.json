@@ -1,0 +1,10 @@
+{
+  "id": "mullion",
+  "graphics_version": "local build 2026-12-26",
+  "wine_version": "11.23",
+  "launch": ["{root}/bin/wine", "{exe}"],
+  "env": {"WINEDEBUG": "-all"},
+  "api": ["d3d11", "d3d12"],
+  "arch": ["x86_64"],
+  "wrapper": "yes"
+}

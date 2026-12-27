@@ -1,0 +1,160 @@
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest import mock
+
+from memgov import exam, macos
+from memgov.profile import Profile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+# para no contar los procesos de otra suite que corra a la vez
+MARK = f"memgov-suite-{os.getpid()}"
+
+
+def by_name(name, _):
+    rows = subprocess.run(["pgrep", "-f", name], capture_output=True, text=True).stdout.split()
+    return [int(p) for p in rows]
+
+
+def run(mode, timeout=20, stop=None):
+    layer = Profile("fake", "1", "1", [sys.executable, os.path.join(HERE, "fake_layer.py"), MARK, "{exe}"], ["d3d11"], ["x86_64"], "no", {"FAKE_MODE": mode})
+    with tempfile.NamedTemporaryFile() as empty:
+        steps, why = exam.run_once(layer, "/", empty.name, "offer_texture", 64, 1, timeout, stop or threading.Event(), (0, 0.2))
+    return ("inconclusive", why) if why else exam.judge("offer_texture", 64, steps, 16384)
+
+
+@mock.patch.object(exam, "READ_EVERY_S", 0.05)
+@mock.patch.object(macos, "pids_running", by_name)
+class FakeLayerTest(unittest.TestCase):
+    def test_catches_planted_faults_and_spares_healthy_layers(self):
+        cases = [("frees", 20, "passes", "gave the memory back"), ("keeps", 20, "improvable", "gives nothing back"), ("orphan", 20, "passes", "gave the memory back"), ("lies", 20, "breaks", "changed"),
+                 ("silent", 20, "breaks", "does not say"), ("crash", 20, "inconclusive", "closed by itself"), ("garbage", 20, "inconclusive", "invalid message"),
+                 ("hang", 3, "inconclusive", "cut off"),
+                 # medir no gasta el plazo de la capa
+                 ("frees", 2, "passes", "gave the memory back")]
+        with ThreadPoolExecutor(3) as pool:
+            for (mode, _, verdict, why), got in zip(cases, pool.map(lambda c: run(c[0], c[1]), cases)):
+                with self.subTest(mode):
+                    self.assertEqual(got[0], verdict, got[1])
+                    self.assertIn(why, got[1])
+        self.assertEqual(by_name(MARK, None), [])
+
+    def test_interrupted_run_closes_what_it_opened(self):
+        stop = threading.Event()
+        seen = []
+        threading.Timer(0.7, lambda: (seen.extend(by_name(MARK, None)), stop.set())).start()
+        self.assertEqual(run("hang", 20, stop), ("inconclusive", "it was interrupted"))
+        self.assertTrue(seen, "la marca no encuentra la capa falsa: la comprobación siguiente no valdría")
+        self.assertEqual(by_name(MARK, None), [])
+
+
+class SteadyTest(unittest.TestCase):
+    def test_waits_for_late_leftovers(self):
+        for sizes, last in (([349] * 3 + [285] * 20, 285), ([10] * 20, 10), ([5, None], None)):
+            with self.subTest(sizes):
+                left = iter(sizes)
+                seen, quiet = exam.steady(lambda: next(left), lambda s: False)
+                self.assertEqual((seen[-1], quiet), (last, True))
+
+    def test_says_when_it_never_settles(self):
+        sizes = iter(range(0, 10 ** 9, 10))
+        with mock.patch.object(exam, "STEADY_MAX_S", 0.05):
+            self.assertFalse(exam.steady(lambda: next(sizes), lambda s: False)[1])
+
+
+class FollowTest(unittest.TestCase):
+    def test_how_long_it_keeps_reading(self):
+        slow = [800] + [800 - 32 * (n // 2) for n in range(60)]
+        for name, sizes, enough, last, seconds in (("poco a poco", slow, 60, 32, 240), ("se queda", [300] * 60, 60, 300, 30),
+                                                   ("de golpe", [300, 20], 60, 20, 1), ("sin seguir", [300] * 60, None, 300, 5), ("se cerró", [300, None, None], 60, None, 5)):
+            with self.subTest(name), mock.patch.object(exam, "SLOW_MAX_S", 1000):
+                left = iter(sizes)
+                seen, at = exam.follow(lambda: next(left), lambda s: False, (0, 1) if name == "de golpe" else (0, 1, 5), enough)
+                self.assertEqual((seen[-1], at[-1]), (last, seconds))
+
+
+class ProbesTest(unittest.TestCase):
+    def test_only_what_the_layer_offers(self):
+        self.assertEqual(exam.offered(["d3d11"]), ["mem_reset", "offer_texture", "offer_buffer", "destroy11", "reload11", "budget"])
+        self.assertEqual(exam.offered(["d3d11", "d3d12"]), list(exam.PROBES))
+
+
+class ReportTest(unittest.TestCase):
+    def test_report_has_no_user_or_folders(self):
+        done = {p: {"answers": "graphics", "runs": [], "verdict": "improvable", "reason": "x"} for p in exam.PROBES}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(exam, "exam", return_value=done), \
+                mock.patch.object(exam, "EXAM", __file__), mock.patch("builtins.print"), mock.patch("signal.signal"):
+            card = os.path.join(tmp, "card.json")
+            with open(card, "w") as f:
+                json.dump({"id": "x", "graphics_version": "1", "wine_version": "2", "launch": [sys.executable, "{exe}"],
+                           "api": ["d3d11", "d3d12"], "arch": ["x86_64"], "wrapper": "yes"}, f)
+            self.assertEqual(exam.main(["--target", card, "--root", tmp, "--out", tmp + "/out"]), 0)
+            with open(os.path.join(tmp, "out", os.listdir(tmp + "/out")[0])) as f:
+                text = f.read()
+        for private in (tmp, os.path.expanduser("~"), os.uname().nodename):
+            self.assertNotIn(private, text)
+        self.assertIn("--target <card> --root <installation> --probe evict12", text)
+        self.assertIn("--timeout 60", text)
+
+
+class BaselineTest(unittest.TestCase):
+    def run_main(self, tmp, verdict, *extra, wine="11.0"):
+        done = {"budget": {"answers": "graphics", "runs": [{"steps": {"done": {"wine": wine}}}], "verdict": verdict, "reason": "x"}}
+        card = os.path.join(tmp, "card.json")
+        with open(card, "w") as f:
+            json.dump({"id": "x", "graphics_version": "1", "wine_version": "2", "launch": [sys.executable, "{exe}"],
+                       "api": ["d3d11"], "arch": ["x86_64"], "wrapper": "no"}, f)
+        out = tempfile.mkdtemp(dir=tmp)
+        with mock.patch.object(exam, "exam", return_value=done) as measured, mock.patch.object(exam, "EXAM", __file__), \
+                mock.patch("builtins.print"), mock.patch("signal.signal"), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                code = exam.main(["--target", card, "--root", tmp, "--probe", "budget", "--out", out, *extra])
+            except SystemExit as e:
+                code = e.code
+        return code, [os.path.join(out, n) for n in os.listdir(out)], measured.called
+
+    def test_known_faults_pass_and_new_ones_fail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, (base,), _ = self.run_main(tmp, "breaks")
+            self.assertEqual(code, 1, "sin referencia, incumplir es un fallo")
+            self.assertEqual(self.run_main(tmp, "breaks", "--baseline", base)[0], 0)
+            self.assertEqual(self.run_main(tmp, "inconclusive", "--baseline", base)[0], 3)
+            _, (good,), _ = self.run_main(tmp, "passes")
+            self.assertEqual(self.run_main(tmp, "improvable", "--baseline", good)[0], 1)
+
+    def test_another_wine_is_refused_even_if_the_card_says_the_same(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, (base,), _ = self.run_main(tmp, "passes")
+            self.assertEqual(self.run_main(tmp, "passes", "--baseline", base, wine="12.0")[0], 2)
+
+    def test_wine_reported(self):
+        def probes(*versions):
+            return {"budget": {"runs": [{"steps": {} if v is None else {"done": {"wine": v}}} for v in versions]}}
+        for versions, want in ((("11.0", "11.0"), "11.0"), (("11.0", None), "11.0"), ((None,), None), (("",), ""), (("11.0", "12.0"), None)):
+            with self.subTest(versions):
+                self.assertEqual(exam.wine_reported(probes(*versions)), want)
+
+    def test_bad_baseline_stops_before_measuring(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, (base,), _ = self.run_main(tmp, "passes")
+            with open(base) as f:
+                report = json.load(f)
+            other = os.path.join(tmp, "other.json")
+            for bad in ({**report, "memgov": "0"}, {**report, "size_mb": 64}, {**report, "probes": {}},
+                        {**report, "layer": "y"}, {"v": 1}, []):
+                with self.subTest(bad):
+                    with open(other, "w") as f:
+                        json.dump(bad, f)
+                    code, _, measured = self.run_main(tmp, "passes", "--baseline", other)
+                    self.assertEqual((code, measured), (2, False))
+
+
+if __name__ == "__main__":
+    unittest.main()

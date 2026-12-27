@@ -1,0 +1,37 @@
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  python:
+    # the measurements need a real layer and a real Mac: here only the logic is tested
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Python of Apple, the oldest one supported
+        run: /usr/bin/python3 --version && /usr/bin/python3 -m unittest -q
+      - name: Newest Python
+        run: python3 --version && make test
+  windows-programs:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    env:
+      NAME: llvm-mingw-20260908-ucrt-macos-universal
+      SHA256: d1dc5d1ecf3a3ced5ed5544c72f1acd0c8e84eb3024d520ecc6b143eec62a149
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compiler
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/c.tar.xz" "https://github.com/mstorsjo/llvm-mingw/releases/download/20260908/$NAME.tar.xz"
+          echo "$SHA256  $RUNNER_TEMP/c.tar.xz" | shasum -a 256 -c
+          tar -xf "$RUNNER_TEMP/c.tar.xz" -C "$RUNNER_TEMP"
+      - name: Compile
+        run: make -j3 CXX="$RUNNER_TEMP/$NAME/bin/x86_64-w64-mingw32-clang++" && shasum -a 256 build/*.exe build/*.dll

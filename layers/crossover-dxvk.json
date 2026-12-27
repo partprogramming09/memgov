@@ -1,0 +1,10 @@
+{
+  "id": "crossover-dxvk",
+  "graphics_version": "CrossOver 26.3",
+  "wine_version": "CrossOver 26.3",
+  "launch": ["{root}/bin/wine", "--no-gui", "--wait-children", "--dll", "dxgi=n,b", "{exe}"],
+  "env": {"WINEDEBUG": "-all", "CX_GRAPHICS_BACKEND": "dxvk"},
+  "api": ["d3d11", "d3d12"],
+  "arch": ["x86_64"],
+  "wrapper": "yes"
+}

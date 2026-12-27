@@ -1,0 +1,13 @@
+{
+ "note": "Loads the latest saved game, walks back and forth in the field and fights. It walks further to the left because the town, without enemies, is on the right. The texts it waits for are those of the Spanish version.",
+ "size": "1280x720",
+ "focus": [0.5, 0.7],
+ "start": [
+  {"text": "CUALQUIER TECLA"}, {"key": "return", "until": "cargar la partida"},
+  {"key": "return"}, {"wait": 8}
+ ],
+ "loop": [
+  {"key": "a", "s": 4}, {"key": "return", "times": 8},
+  {"key": "d", "s": 2}, {"key": "return", "times": 8}
+ ]
+}

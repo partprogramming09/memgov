@@ -1,0 +1,19 @@
+direction: right
+runner: "Runner\n(Python, on macOS)"
+mac: "macOS\nmemory, swap, pressure"
+inside: "Inside the translation layer" {
+  # the arrows to the judge leave through the top and would cross the title
+  label.near: bottom-center
+  program: "Probe or game\n(.exe)"
+  wrapper: "Wrapper dxgi.dll\nonly to measure games"
+  layer: "Any layer"
+  program -> wrapper -> layer
+}
+judge: "Judge\npure function"
+report: "Report\nJSON and table" {shape: page}
+runner -> inside.program: launches
+runner -> mac: reads from outside
+mac -> judge: "what was used"
+inside.program -> judge: "what was answered"
+inside.wrapper -> judge: "frames, pieces"
+judge -> report

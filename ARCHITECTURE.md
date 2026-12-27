@@ -1,0 +1,44 @@
+# Architecture
+
+**Reader:** whoever changes the code. [Back](README.md)
+
+Input → transformation → output: a layer and a program → what it did, and what macOS saw meanwhile → a verdict with its reason.
+
+![How the pieces talk](docs/guides/img/how-it-works.svg)
+
+## Pieces
+
+| Piece | Does | Does not |
+|---|---|---|
+| `probes/exam.cpp` | asks for memory, fills it, lets it go; writes each step | decide whether that is right |
+| `probes/` (the rest) | programs with known numbers, to test memgov itself | measure |
+| `wrapper/dxgi.cpp` | sits between game and layer; notes frames and pieces | change an answer, except the simulated limit |
+| `memgov/macos.py` | reads memory, swap and pressure from macOS | enter the process |
+| `memgov/exam.py`, `observe.py` | launch, time, stop, clean up, write the report | judge |
+| `memgov/verdict.py`, `judge.py`, `release.py`, `compare.py` | data → verdict | launch anything |
+| `memgov/doctor.py` | says what is missing before measuring | install or change anything |
+| `memgov/profile.py`, `trace.py` | read cards and traces, refuse what is malformed | guess |
+| `memgov/auto.py` | plays a route and compares | judge |
+| `memgov/mcp.py` | hands the same commands to an AI agent | measure or judge |
+| `memgov/session.py` | runs one command in a temporary Wine prefix, and cleans up | outlive whoever opened it |
+| `memgov/text.py`, `es.py` | show messages in English or Spanish | change what a report says |
+| `layers/`, `routes/` | data: one file per layer or game | contain code |
+
+## How a probe and the runner agree
+
+The probe writes one JSON line per step to `out.jsonl` in a temporary folder and waits for a file `go1`, `go2`… before going on. So nothing is measured at the wrong moment. It keeps drawing while it waits: some layers only release memory when new work arrives.
+
+## Decisions the code does not show
+
+| Decision | Why |
+|---|---|
+| Memory is read from outside | a layer cannot approve itself |
+| "Could be better" is not "breaks a promise" | keeping memory is legal; accusing needs a Microsoft page |
+| Malformed or missing data ends inconclusive | a failure of memgov must never look like a failure of the layer |
+| Changing level is its own probe, at a game's pace and at four moments of a second | loading at full speed also piles up upload memory, and a layer that releases on a one-second timer could pass by luck |
+| Destroyed memory is followed for up to 120 s | some layers give it back over a minute; reading for 5 s would accuse them falsely |
+| The wrapper patches function tables instead of wrapping objects | layers expect their own objects back |
+| The wrapper writes from another thread | writing inside a frame would cause the stutters being investigated |
+| The exam runs without the wrapper | to measure the layer alone |
+| `session.py` measures while its input stays open | an agent can be killed at any moment; the pipe closes by itself and the cleanup still happens |
+| Baselines are refused across Macs or versions | the numbers would not be comparable |

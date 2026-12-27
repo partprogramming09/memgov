@@ -1,0 +1,7 @@
+LIBRARY dxgi.dll
+EXPORTS
+  CreateDXGIFactory=MgCreateFactory
+  CreateDXGIFactory1=MgCreateFactory1
+  CreateDXGIFactory2=MgCreateFactory2
+  DXGIDeclareAdapterRemovalSupport=MgDeclareAdapterRemoval
+  DXGIGetDebugInterface1=MgGetDebugInterface1

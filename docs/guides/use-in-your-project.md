@@ -1,0 +1,138 @@
+# Use memgov in your project
+
+**Reader:** whoever develops a translation layer, ports a game or tests one. [Back](../../README.md) · Next: [report format](report-format.md)
+
+## In short
+
+| You have | You run | You get |
+|---|---|---|
+| a translation layer | `memgov exam --baseline` | a failure only when a change makes it worse |
+| a Windows game, or a port of one | `memgov observe`, then `memgov release` | whether stutters coincide with swap, and whether the game releases memory |
+| another tool | the JSON report | stable fields to read from any language |
+
+memgov is a tool you run next to your project. You do not link it, and none of its code goes into yours.
+
+This guide writes `memgov`, which needs [installing it](../../README.md#start-in-3-steps). Without that, write `python3 -m memgov` from its folder.
+
+## 1. Describe your layer
+
+A card is a JSON file that says how to launch a program. Copy one from [`layers/`](../../layers/mullion.json); it can live in your own repository.
+
+```json
+{
+  "id": "my-layer",
+  "graphics_version": "commit abc1234",
+  "wine_version": "11.0",
+  "launch": ["{root}/bin/wine", "{exe}"],
+  "env": {"WINEDEBUG": "-all"},
+  "api": ["d3d11", "d3d12"],
+  "arch": ["x86_64"],
+  "wrapper": "untested"
+}
+```
+
+`{root}` is replaced by `--root` and `{exe}` by the program. An unknown or missing field stops memgov. A card launches programs: read it before using one you did not write.
+
+## 2. Guard your layer against regressions
+
+A layer with a known fault fails every plain exam, and an alarm that always rings gets ignored. A baseline keeps today's result and fails only when something gets **worse**:
+
+```sh
+# once, on the good version
+memgov exam --target my-layer.json --root /path/to/build --out reports
+cp reports/<report>.json baseline.json
+
+# after each change
+memgov exam --target my-layer.json --root /path/to/build --baseline baseline.json
+```
+
+| Exit code | Without `--baseline` | With `--baseline` |
+|---|---|---|
+| 0 | nothing breaks a promise | nothing got worse |
+| 1 | something breaks a promise | something got worse |
+| 2 | wrong option | wrong option, or the baseline is not comparable |
+| 3 | something is inconclusive | something could not be compared; repeat it |
+
+From worst to best: breaks a promise, not implemented, legal but keeps the memory, passes.
+
+[`examples/check-layer.sh`](../../examples/check-layer.sh) does the whole round with a temporary Wine prefix: the first run saves the baseline, the next ones compare.
+
+```sh
+examples/check-layer.sh my-layer.json /path/to/build baseline.json
+```
+
+Good to know:
+
+- **Same Mac.** Baselines are refused if the chip, the RAM, or the version of macOS, Wine or memgov changed. Take a new one then. So is a baseline of another layer: `--compare` is for that.
+- **Keep the card true.** Wine is asked its own version, so another Wine is refused even if the card was not updated. The version of the graphics part is only what the card says: update it with each build.
+- **Continuous integration** needs a Mac of your own with the layer. Virtual machines of hosted services have not been tested.
+- For a quick look while you work: `--probe destroy11 --runs 1`. Decide with 5 runs, the default.
+- Do not run other heavy programs meanwhile. If the Mac runs short of memory, the result is inconclusive.
+
+## 3. From the verdict to your code
+
+| Probe | If it says | Look at |
+|---|---|---|
+| `offer_texture`, `offer_buffer` | `breaks`, no answer | `ReclaimResources` returns without writing its answers |
+| `offer_*` | `improvable` | legal: offering is only a hint. Memory could be released while offered |
+| `destroy11`, `destroy12` | `improvable` | blocks kept for reuse with no limit or no expiry |
+| `reload11`, `reload12` | `improvable` | memory is released on a timer, or too late: when a game changes level, the old one is still there while the new one loads |
+| `evict12` | `improvable` | `Evict` answers well and frees nothing |
+| `budget` | `improvable` | the layer announces more memory than the Mac has |
+| `mem_reset` | any | Wine answers this one, not the graphics part |
+
+For the first case: a layer that never discards offered content only has to say so:
+
+```cpp
+HRESULT STDMETHODCALLTYPE ReclaimResources(UINT count, IDXGIResource *const *resources, BOOL *discarded) {
+  // nothing is ever thrown away, so every resource is still intact
+  if (discarded)
+    std::fill_n(discarded, count, FALSE);
+  return S_OK;
+}
+```
+
+If the layer does release the memory, it must answer `TRUE` for the ones it lost. Microsoft documents both answers in [ReclaimResources](https://learn.microsoft.com/windows/win32/api/dxgi1_2/nf-dxgi1_2-idxgidevice2-reclaimresources).
+
+Then run `memgov exam --target my-layer.json --root /path/to/build --probe offer_texture --probe offer_buffer`: the probe fills the answers with an impossible value first, so silence is noticed.
+
+## 4. Measure a game
+
+```sh
+memgov observe --target my-layer.json --root /path/to/build --timeout 300 game.exe
+memgov release --from-s 60 results/<report>.json
+```
+
+`--from-s` is the second when loading ends: what a game destroys while loading says nothing about playing.
+
+| `observe` says | It means |
+|---|---|
+| `coincides` | during the stutter, the game read from disk and the Mac read from swap |
+| `does not coincide` | it did not: look at shaders or files |
+| `inconclusive` | swap was so frequent that a coincidence proves nothing, or readings are missing |
+
+| `release` says | It means |
+|---|---|
+| `barely releases` | the game destroyed less than 10 % of what it holds: releasing faster in the layer would not help it |
+| `releases` | it destroyed 10 % or more: the layer has something to give back |
+
+The 10 % is provisional. If Steam opens the game, use `--launch '<command>'` instead of `--root`.
+
+To see whether a game adapts to a smaller Mac, measure it twice, the second time with `--limit-mb 1024`, and give both reports to `memgov compare`. The game is only *told* there is less memory; the Mac still has it all.
+
+## 5. Practice programs
+
+`make` also builds programs whose numbers are known. Use them to check that memgov works with your layer before you believe what it says about a game.
+
+| Program | Known result in `memgov observe` |
+|---|---|
+| `known_frames.exe d3d11` | 600 frames |
+| `known_memory.exe d3d11` | created 193 MB, destroyed 144 MB |
+| `practice_game.exe d3d11 keep 60` | `release --from-s 15` says `barely releases` |
+| `practice_game.exe d3d11 stream 60` | `release --from-s 15` says `releases` |
+
+## What memgov cannot tell you
+
+- That memory **caused** a stutter. It only sees that both happened together.
+- Anything about 32-bit games, or games that bring their own `dxgi.dll`.
+- Whether an unmeasured thing is zero: if a layer does not let memgov count, the report says so.

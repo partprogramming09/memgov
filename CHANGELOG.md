@@ -1,0 +1,20 @@
+# Changelog
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [0.4.0] - 2026-12-27
+
+First public version.
+
+### Added
+- `memgov exam`: examines a translation layer with nine probes and no game. With `--baseline`, it fails only when the layer gets worse than a saved report.
+- `memgov observe`: whether the stutters of a game coincide with swap, and how much graphics memory it creates and destroys.
+- `memgov release` and `memgov compare`: whether a game releases memory while it is played, and whether it uses less when told there is less.
+- `memgov auto`: plays a recorded route by itself. It needs `sidescreen`, which is not published yet.
+- `memgov doctor`: says whether this Mac is ready to measure, and tries to open a program with the layer.
+- `memgov mcp`: an AI agent can use memgov, with a Wine prefix of its own for each measurement.
+- Cards for Mullion, FineWine and three setups of CrossOver, and [how to write another](docs/guides/use-in-your-project.md#1-describe-your-layer).
+- `examples/check-layer.sh`: the whole round of a baseline, for scripts.
+- Practice programs whose numbers are known, to check memgov itself.
+- A zip with the Windows programs compiled, their checksums and their licenses. The same code and compiler give the same files.
+- Messages in English, or in Spanish with `MEMGOV_LANG=es`. Reports are always in English.

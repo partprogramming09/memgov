@@ -1,0 +1,16 @@
+{
+  "id": "finewine",
+  "graphics_version": "FineWine runtime 12.0-rc1-1 (DXMT; vkd3d-proton on KosmicKrisp)",
+  "wine_version": "12.0-rc1",
+  "launch": ["{root}/bin/wine", "{exe}"],
+  "env": {
+    "WINEDEBUG": "-all",
+    "WINEMSYNC": "1",
+    "WINEDLLPATH": "{root}/lib/vkd3d-proton:{root}/lib/dxmt",
+    "FINEWINE_VULKAN_DRIVER": "kosmickrisp",
+    "DRIRC_CONFIGDIR": "{root}/lib/kosmickrisp/drirc.d"
+  },
+  "api": ["d3d11", "d3d12"],
+  "arch": ["x86_64"],
+  "wrapper": "yes"
+}

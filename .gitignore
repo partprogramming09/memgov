@@ -1,0 +1,16 @@
+dist/
+build/
+results/
+*.egg-info/
+__pycache__/
+.venv/
+.DS_Store
+CLAUDE.local.md
+
+# never versioned
+.env
+.env.*
+*.pem
+*.key
+*.log
+.claude/
