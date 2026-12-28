@@ -31,7 +31,7 @@ A card is a JSON file that says how to launch a program. Copy one from [`layers/
 }
 ```
 
-`{root}` is replaced by `--root` and `{exe}` by the program. An unknown or missing field stops memgov. A card launches programs: read it before using one you did not write.
+`{root}` is replaced by `--root` and `{exe}` by the program. Every field, with its allowed values, is in [layer-card.v1.schema.json](layer-card.v1.schema.json), a JSON Schema that other tools can use to read or check the same card. An unknown or missing field stops memgov. A card launches programs: read it before using one you did not write.
 
 ## 2. Guard your layer against regressions
 
@@ -66,6 +66,7 @@ Good to know:
 - **Same Mac.** Baselines are refused if the chip, the RAM, or the version of macOS, Wine or memgov changed. Take a new one then. So is a baseline of another layer: `--compare` is for that.
 - **Keep the card true.** Wine is asked its own version, so another Wine is refused even if the card was not updated. The version of the graphics part is only what the card says: update it with each build.
 - **Continuous integration** needs a Mac of your own with the layer. Virtual machines of hosted services have not been tested.
+- **32 bits is another path.** Older games run through the 32-bit part of the layer. If your card lists `i386` in `arch`, `--arch i386` examines that part, with a baseline of its own.
 - For a quick look while you work: `--probe destroy11 --runs 1`. Decide with 5 runs, the default.
 - Do not run other heavy programs meanwhile. If the Mac runs short of memory, the result is inconclusive.
 
@@ -118,6 +119,8 @@ memgov release --from-s 60 results/<report>.json
 
 The 10 % is provisional. If Steam opens the game, use `--launch '<command>'` instead of `--root`.
 
+If memgov is killed while it measures, its `dxgi.dll` stays next to the game. `memgov doctor --game game.exe` finds it and says what to delete.
+
 To see whether a game adapts to a smaller Mac, measure it twice, the second time with `--limit-mb 1024`, and give both reports to `memgov compare`. The game is only *told* there is less memory; the Mac still has it all.
 
 ## 5. Practice programs
@@ -126,8 +129,8 @@ To see whether a game adapts to a smaller Mac, measure it twice, the second time
 
 | Program | Known result in `memgov observe` |
 |---|---|
-| `known_frames.exe d3d11` | 600 frames |
-| `known_memory.exe d3d11` | created 193 MB, destroyed 144 MB |
+| `known_frames.exe d3d11`, `known_frames32.exe d3d11` | 600 frames |
+| `known_memory.exe d3d11`, `known_memory32.exe d3d11` | created 193 MB, destroyed 144 MB (with `d3d12`, a layer may ask for a little more) |
 | `practice_game.exe d3d11 keep 60` | `release --from-s 15` says `barely releases` |
 | `practice_game.exe d3d11 stream 60` | `release --from-s 15` says `releases` |
 
@@ -136,5 +139,5 @@ To check the exam itself, `python3 probes/check_exam.py --target <card> --root <
 ## What memgov cannot tell you
 
 - That memory **caused** a stutter. It only sees that both happened together.
-- Anything about 32-bit games, or games that bring their own `dxgi.dll`.
+- Anything about games that bring their own `dxgi.dll`.
 - Whether an unmeasured thing is zero: if a layer does not let memgov count, the report says so.

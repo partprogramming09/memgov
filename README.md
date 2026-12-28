@@ -13,7 +13,7 @@ It works with any layer that runs a Windows `.exe` with Direct3D 11 or 12, open 
 
 You can run it yourself or ask an AI agent to do it: *"examine the layer in this folder and tell me what it breaks"* ([how](docs/guides/use-from-an-agent.md)).
 
-**Status:** 0.4.1, an early version. The exam and the observer have run on five layers with test programs. Only two real games have been measured. Messages are in English, or in Spanish with `MEMGOV_LANG=es`; the reports are always in English.
+**Status:** 0.5.0, an early version. The exam and the observer have run on five layers with test programs. 32-bit programs have been measured on one, FineWine. Only two real games have been measured. Messages are in English, or in Spanish with `MEMGOV_LANG=es`; the reports are always in English.
 
 ## How it works
 

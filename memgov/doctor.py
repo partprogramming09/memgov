@@ -9,7 +9,7 @@ import tempfile
 
 from . import macos
 from .exam import EXAM
-from .observe import close, end_launcher
+from .observe import close, end_launcher, left_behind
 from .profile import ProfileError, load
 from .text import cause, show, t, tr
 
@@ -21,7 +21,7 @@ FREE_GB = 2
 TRIAL_S = 40
 
 
-def checks(target, root, env, machine=platform.machine, system=platform.system, pressure=macos.pressure, free=lambda: shutil.disk_usage("/").free):
+def checks(target, root, env, machine=platform.machine, system=platform.system, pressure=macos.pressure, free=lambda: shutil.disk_usage("/").free, game=None):
     """→ [(estado, qué se miró, cómo arreglarlo)]; estado: OK, WARNING o MISSING"""
     out = []
 
@@ -32,13 +32,24 @@ def checks(target, root, env, machine=platform.machine, system=platform.system, 
     for name, use in (("exam.exe", "exam"), ("dxgi.dll", "observe")):
         add(os.path.isfile(os.path.join(BUILD, name)), t("build/{name} (for {use})", name=name, use=use), t("use the zip of a release, which brings it, or compile with make CXX=<clang++ of llvm-mingw>"))
     if system() == "Darwin":
-        add(pressure() == 1, t("memory of the Mac without warnings"), t("close programs: with little free memory the result is worthless"), WARNING)
+        try:
+            calm = pressure() == 1
+        except macos.Unreadable:
+            calm = False
+        add(calm, t("memory of the Mac without warnings"), t("close programs: with little free memory the result is worthless"), WARNING)
     add(free() >= FREE_GB << 30, t("at least {gb} GB free on the disk", gb=FREE_GB), t("free some space"), WARNING)
     prefix = env.get("WINEPREFIX")
     add(bool(prefix), t("WINEPREFIX of its own"), t("without it your usual Wine is used: export WINEPREFIX=$(mktemp -d)"), WARNING)
     if prefix:
         add(os.path.isfile(os.path.join(prefix, "system.reg")), t("WINEPREFIX already created"),
             t("the first probe will take longer and may be cut off: create it first with wineboot"), WARNING)
+    if game:
+        try:
+            forgotten = left_behind(os.path.dirname(os.path.abspath(game)))
+            add(not forgotten, t("folder of the game without leftovers of memgov"),
+                t("if memgov is not measuring now, delete {paths}", paths=", ".join(forgotten)), WARNING)
+        except OSError as e:
+            add(False, t("folder of the game without leftovers of memgov"), cause(e), WARNING)
     if not target:
         return out
     try:
@@ -77,10 +88,13 @@ def main(argv=None):
     p = argparse.ArgumentParser(prog="memgov.doctor", description=tr("Says whether this Mac is ready to measure and, if not, what is missing."))
     p.add_argument("--target", help=tr("card of the layer (layers/*.json)"))
     p.add_argument("--root", help=tr("folder where it is installed"))
+    p.add_argument("--game", metavar="EXE", help=tr("program of a game: looks for leftovers of a memgov that was killed"))
     a = p.parse_args(argv)
+    if a.game and not os.path.isfile(a.game):
+        p.error(tr("{path} does not exist", path=a.game))
     if bool(a.target) != bool(a.root):
         p.error(tr("--target and --root go together"))
-    rows = checks(a.target, a.root, os.environ)
+    rows = checks(a.target, a.root, os.environ, game=a.game)
     prefix = os.environ.get("WINEPREFIX", "")
     # sin botella propia no se arranca nada: sería la del usuario
     if a.target and not any(state == MISSING for state, _, _ in rows) and os.path.isfile(os.path.join(prefix, "system.reg")):

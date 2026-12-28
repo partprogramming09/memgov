@@ -60,8 +60,8 @@ class TranslationTest(unittest.TestCase):
                 called = getattr(node.func, "attr", getattr(node.func, "id", ""))
                 texts = [k.value for k in node.keywords if k.arg in ("help", "description")] + (node.args if called in ("error", "exit", "print") else [])
             found += [f"{name}:{node.lineno}" for text in texts if says_words(text)]
-        # la versión, un fallo interno de macOS, el de sidescreen en sus propias palabras y el aviso de que el idioma pedido no existe
-        self.assertEqual(sorted(f.split(":")[0] for f in found), ["__main__.py", "auto.py", "macos.py", "text.py"], found)
+        # la versión, el de sidescreen en sus propias palabras y el aviso de que el idioma pedido no existe
+        self.assertEqual(sorted(f.split(":")[0] for f in found), ["__main__.py", "auto.py", "text.py"], found)
 
 
 class ShowTest(unittest.TestCase):

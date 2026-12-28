@@ -16,6 +16,7 @@ Each measurement leaves one JSON file. `v` is the version of the format: a chang
 | `mac` | `macos`, `chip`, `ram_mb`, `battery` (true on battery), `swap_used_mb`, `pressure` (1 normal, 2 warning, 4 critical) when it started |
 | `layer`, `graphics_version`, `wine_version` | from the card |
 | `wine_reported` | the version Wine itself gave; `""` if it is not Wine, `null` if no probe finished or the answers differ |
+| `arch` | kind of program that examined: `x86_64` or `i386` (32 bits); reports without it are `x86_64` |
 | `size_mb`, `runs`, `seed` | options used |
 | `interrupted` | someone stopped it: do not trust what is missing |
 | `probes` | one entry per probe, below |

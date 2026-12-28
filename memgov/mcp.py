@@ -68,7 +68,8 @@ TOOLS = {
     "doctor": ("Says whether this Mac is ready to measure with a layer, and what is missing. Takes about 20 s.", {**LAYER, "wait_s": WAIT}, ("card", "root"), False),
     "exam": ("Examines a layer without any game: does it give back the memory a game releases, and does it tell the truth about its content? "
              "All the probes with 5 runs take about 6 minutes. For a quick look: one probe and runs=1.",
-             {**LAYER, "probes": many("only these; without it, all the ones the layer can run. " + "; ".join(f"{n}: {PLAIN[n]}" for n in PROBES), enum=list(PROBES)), "runs": whole("repetitions of each probe, 5 by default", 1, 50),
+             {**LAYER, "probes": many("only these; without it, all the ones the layer can run. " + "; ".join(f"{n}: {PLAIN[n]}" for n in PROBES), enum=list(PROBES)), "arch": text("kind of program; i386 examines the 32-bit part, if the card lists it", enum=["x86_64", "i386"]),
+              "runs": whole("repetitions of each probe, 5 by default", 1, 50),
               "baseline": text("path of an earlier report of this same Mac and layer: tells only whether something got worse since"), "out": OUT, "wait_s": WAIT}, ("card", "root"), False),
     "observe": ("Opens a game and says whether its stutters coincide with reads from swap, and how much graphics memory it creates and destroys. Somebody has to play meanwhile. "
                 "Ask the user first; never with anti-cheat games.",
@@ -225,7 +226,7 @@ class Server:
         for file in sorted(glob.glob(os.path.join(CARDS, "*.json"))):
             with open(file, encoding="utf-8") as f:
                 p = load(f.read())
-            found.append({"card": p.id, "graphics": p.graphics_version, "wine": p.wine_version, "api": p.api, "path": file})
+            found.append({"card": p.id, "graphics": p.graphics_version, "wine": p.wine_version, "api": p.api, "arch": p.arch, "path": file})
         return {"layers": found, "note": "the versions are what the card says; copy a card and change it for another build"}
 
     def doctor(self, a):
@@ -235,6 +236,8 @@ class Server:
     def exam(self, a):
         options, root = layer(a)
         options += [f"--probe={p}" for p in a.get("probes", ())] + [f"--runs={a.get('runs', 5)}"]
+        if "arch" in a:
+            options.append(f"--arch={a['arch']}")
         if "baseline" in a:
             options.append(f"--baseline={existing('baseline', a['baseline'])}")
         options.append(out_folder(a, "results/exam"))

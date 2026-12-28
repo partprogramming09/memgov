@@ -19,6 +19,7 @@ from .text import cause, show, t, tr
 from .verdict import (KEPT, OK, PROBES, UNKNOWN, MessageError, NotComparable, check, diff, exit_code, gate, judge, together)
 
 EXAM = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "build", "exam.exe")
+ARCHS = ("x86_64", "i386")
 # más a la vez harían que unas pruebas retrasaran a otras
 AT_ONCE = 3
 # hay Wine que se cuelga si varios programas arrancan a la vez (medido: 10 de 118 aperturas de tres; de uno en uno, 0 de 100);
@@ -39,6 +40,10 @@ PLAIN = {"mem_reset": t("Ordinary memory the game no longer needs"), "offer_text
          "reload12": t("Change of level: release and load in a row (DX12)"),
          "evict12": t("Textures the game sets aside (DX12)"),
          "budget": t("How much memory it tells the game there is")}
+
+
+def program(arch):
+    return EXAM if arch == "x86_64" else EXAM.replace(".exe", "32.exe")
 
 
 def offered(api):
@@ -97,7 +102,10 @@ def run_once(profile, root, exam, probe, size_mb, seed, timeout, stop, read_at=R
         measuring, gone, reloading = 0, None, []
 
         def read():
-            sizes = [u[0] for u in map(macos.usage, found) if u]
+            try:
+                sizes = [u[0] for u in map(macos.usage, found) if u]
+            except macos.Unreadable:
+                return None
             return max(sizes) if sizes else None
 
         if not wait_turn(stop):
@@ -169,6 +177,9 @@ def run_once(profile, root, exam, probe, size_mb, seed, timeout, stop, read_at=R
                     turns += 1
                     with open(os.path.join(tmp, f"go{turns}"), "w"):
                         pass
+        except macos.Unreadable as e:
+            # un fallo del Mac al medir no dice nada de la capa
+            return steps, cause(e)
         finally:
             opened()
             if "done" in steps:
@@ -210,7 +221,7 @@ def wine_reported(probes):
 
 
 def table(r):
-    lines = [f"{r['layer']} · {r['graphics_version']} · Wine: {r['wine_version']}"
+    lines = [f"{r['layer']} · " + ("32 bits · " if r["arch"] == "i386" else "") + f"{r['graphics_version']} · Wine: {r['wine_version']}"
              + (" (" + tr("it answers {version}", version=r["wine_reported"]) + ")" if r["wine_reported"] else "")
              + (" · " + tr("only a hint, fewer than 3 repetitions") if r["runs"] < 3 else "")]
     for name, p in r["probes"].items():
@@ -266,6 +277,7 @@ def main(argv=None):
     p.add_argument("--target", help=tr("card of the layer (layers/*.json)"))
     p.add_argument("--root", help=tr("folder where it is installed"))
     p.add_argument("--probe", action="append", choices=list(PROBES), help=tr("only this probe; it can be repeated"))
+    p.add_argument("--arch", choices=ARCHS, default=ARCHS[0], help=tr("kind of program: i386 examines the 32-bit part of the layer"))
     p.add_argument("--runs", type=int, default=5, help=tr("1 to 50"))
     p.add_argument("--size-mb", type=int, default=256, help=tr("16 to 512, in steps of 16"))
     p.add_argument("--timeout", type=int, default=60,
@@ -283,7 +295,7 @@ def main(argv=None):
                     (5 <= a.timeout <= 600, t("{option} goes from {low} to {high}", option="--timeout", low=5, high=600)),
                     (16 <= a.size_mb <= 512 and a.size_mb % 16 == 0, t("--size-mb goes from 16 to 512, in steps of 16")),
                     (a.seed is None or 0 <= a.seed < 1 << 31, t("{option} goes from {low} to {high}", option="--seed", low=0, high=2147483647)),
-                    (os.path.isfile(EXAM), t("build/exam.exe is missing: use the zip of a release, which brings it, or compile it with make"))):
+                    (os.path.isfile(program(a.arch)), t("build/{name} is missing: use the zip of a release, which brings it, or compile it with make", name=os.path.basename(program(a.arch))))):
         if not ok:
             p.error(show(why))
     try:
@@ -299,11 +311,16 @@ def main(argv=None):
     for s in (signal.SIGINT, signal.SIGTERM):
         signal.signal(s, lambda *_: stop.set())
     able = offered(profile.api)
+    if a.arch not in profile.arch:
+        p.error(tr("the card does not say that layer runs {arch} programs", arch=a.arch))
     probes = [n for n in PROBES if n in (a.probe or able)]
     if not set(probes) <= set(able):
         p.error(tr("the card says that layer has no DX12"))
-    mac = macos.machine()
-    header = {"v": FORMAT, "memgov": VERSION, "mac": mac, "layer": profile.id, "graphics_version": profile.graphics_version,
+    try:
+        mac = macos.machine()
+    except macos.Unreadable as e:
+        p.error(show(e))
+    header = {"v": FORMAT, "memgov": VERSION, "mac": mac, "layer": profile.id, "arch": a.arch, "graphics_version": profile.graphics_version,
               "wine_version": profile.wine_version, "wine_reported": None, "size_mb": a.size_mb, "runs": a.runs, "seed": seed, "interrupted": False}
     base = None
     if a.baseline:
@@ -312,13 +329,13 @@ def main(argv=None):
         except (OSError, ValueError, KeyError, TypeError, AttributeError, NotComparable) as e:
             p.error(f"--baseline: {show(e)}")
     print(f"{profile.id}: " + tr("{n} probes × {runs}, seed {seed}", n=len(probes), runs=a.runs, seed=seed), flush=True)
-    results = exam(profile, root, EXAM, probes, a.runs, a.size_mb, seed, a.timeout, stop, mac["ram_mb"],
+    results = exam(profile, root, program(a.arch), probes, a.runs, a.size_mb, seed, a.timeout, stop, mac["ram_mb"],
                    lambda text: print(text, flush=True))
     ours = os.path.join(os.path.dirname(os.path.dirname(EXAM)), "layers", os.path.basename(a.target))
     card = f"layers/{os.path.basename(a.target)}" if os.path.realpath(a.target) == os.path.realpath(ours) else "<card>"
     for name, r in results.items():
         r["repeat"] = (f"python3 -m memgov.exam --target {card} --root <installation> "
-                       f"--probe {name} --runs {a.runs} --size-mb {a.size_mb} --timeout {a.timeout} --seed {seed}")
+                       f"{'' if a.arch == ARCHS[0] else f'--arch {a.arch} '}--probe {name} --runs {a.runs} --size-mb {a.size_mb} --timeout {a.timeout} --seed {seed}")
     report = {**header, "wine_reported": wine_reported(results), "interrupted": stop.is_set(), "probes": results}
     os.makedirs(a.out, exist_ok=True)
     path = save(a.out, profile.id, report)

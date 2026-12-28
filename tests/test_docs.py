@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import unittest
@@ -6,7 +7,7 @@ from memgov import judge, observe, verdict
 from memgov.__main__ import COMMANDS
 from memgov.mcp import TOOLS
 from memgov.judge import Sample
-from memgov.profile import Profile
+from memgov.profile import CHECKS, Profile, ProfileError, load
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -27,11 +28,26 @@ class DocsTest(unittest.TestCase):
         self.assertEqual((report["status"], len(report["stutters"])), ("measured", 1))
         fields = {*report, "reason", *report["graphics"], *report["stutters"][0], *(f for s in verdict.FIELDS.values() for f in s),
                   "memgov", "wine_reported", "mac", "macos", "chip", "ram_mb", "battery", "swap_used_mb", "pressure", "size_mb", "runs", "seed", "interrupted",
-                  "probes", "answers", "repeat", "steps", "mb", "at_s", "restless"}
+                  "arch", "probes", "answers", "repeat", "steps", "mb", "at_s", "restless"}
         words = {*fields, *verdict.PROBES, *verdict.RANK, verdict.UNKNOWN, verdict.WINE, verdict.GRAPHICS,
                  judge.COINCIDES, judge.APART, judge.UNSURE, "measured", "not measured", "error"}
         guide = read("docs/guides/report-format.md")
         self.assertEqual({w for w in words if f"`{w}`" not in guide}, set())
+
+    def test_card_schema_says_what_memgov_accepts(self):
+        schema = json.loads(read("docs/guides/layer-card.v1.schema.json"))
+        fields = schema["properties"]
+        self.assertEqual((set(fields), set(CHECKS) - set(schema["required"])), (set(CHECKS), {"env"}))
+        cards = [json.loads(read(f"layers/{name}")) for name in os.listdir(os.path.join(ROOT, "layers"))]
+        for card in cards:
+            self.assertEqual(set(card) - set(fields), set())
+            self.assertRegex(card["id"], fields["id"]["pattern"])
+        accepts = lambda **change: load(json.dumps({**cards[0], **change}))
+        for name, values, many in (("api", fields["api"]["items"]["enum"], True), ("arch", fields["arch"]["items"]["enum"], True), ("wrapper", fields["wrapper"]["enum"], False)):
+            for value in values:
+                accepts(**{name: [value] if many else value})
+            with self.subTest(name), self.assertRaises(ProfileError):
+                accepts(**{name: ["other"] if many else "other"})
 
     def test_readme_names_every_command(self):
         self.assertEqual({c for c in COMMANDS if f"memgov {c}" not in read("README.md")}, set())

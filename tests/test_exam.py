@@ -12,11 +12,15 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
 from memgov import exam, macos
-from memgov.profile import Profile
+from memgov.profile import Profile, load
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # para no contar los procesos de otra suite que corra a la vez
 MARK = f"memgov-suite-{os.getpid()}"
+
+
+# un Mac de mentira para lo que solo copia sus datos al informe: así corre en cualquier sistema
+MAC = {"macos": "1", "chip": "x", "ram_mb": 16384, "battery": False, "swap_used_mb": 0, "pressure": 1}
 
 
 def by_name(name, _):
@@ -31,6 +35,7 @@ def run(mode, timeout=20, stop=None):
     return ("inconclusive", why) if why else exam.judge("offer_texture", 64, steps, 16384)
 
 
+@unittest.skipUnless(sys.platform == "darwin", "mide memoria de verdad")
 @mock.patch.object(exam, "READ_EVERY_S", 0.05)
 @mock.patch.object(macos, "pids_running", by_name)
 class FakeLayerTest(unittest.TestCase):
@@ -112,6 +117,7 @@ class ProbesTest(unittest.TestCase):
         self.assertEqual(exam.offered(["d3d11", "d3d12"]), list(exam.PROBES))
 
 
+@mock.patch.object(macos, "machine", lambda: dict(MAC))
 class ReportTest(unittest.TestCase):
     def test_report_has_no_user_or_folders(self):
         done = {p: {"answers": "graphics", "runs": [], "verdict": "improvable", "reason": "x"} for p in exam.PROBES}
@@ -130,6 +136,7 @@ class ReportTest(unittest.TestCase):
         self.assertIn("--timeout 60", text)
 
 
+@mock.patch.object(macos, "machine", lambda: dict(MAC))
 class BaselineTest(unittest.TestCase):
     def run_main(self, tmp, verdict, *extra, wine="11.0"):
         done = {"budget": {"answers": "graphics", "runs": [{"steps": {"done": {"wine": wine}}}], "verdict": verdict, "reason": "x"}}
@@ -159,6 +166,20 @@ class BaselineTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             _, (base,), _ = self.run_main(tmp, "passes")
             self.assertEqual(self.run_main(tmp, "passes", "--baseline", base, wine="12.0")[0], 2)
+
+    def test_32_bits_need_their_card_and_their_own_baseline(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(exam, "program", lambda arch: __file__):
+            self.assertEqual(self.run_main(tmp, "passes", "--arch", "i386")[::2], (2, False), "la ficha no los nombra")
+            with mock.patch.object(exam, "load", lambda text: load(text)._replace(arch=["x86_64", "i386"])):
+                code, (x86,), _ = self.run_main(tmp, "passes", "--arch", "i386")
+                self.assertEqual(code, 0)
+                self.assertEqual(self.run_main(tmp, "passes", "--arch", "i386", "--baseline", x86)[0], 0)
+                self.assertEqual(self.run_main(tmp, "passes", "--baseline", x86)[::2], (2, False))
+            with open(x86) as f:
+                old = {k: v for k, v in json.load(f).items() if k != "arch"}
+            with open(x86, "w") as f:
+                json.dump(old, f)
+            self.assertEqual(self.run_main(tmp, "passes", "--baseline", x86)[0], 0, "sin ese dato, es de 64 bits")
 
     def test_wine_reported(self):
         def probes(*versions):

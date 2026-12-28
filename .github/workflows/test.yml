@@ -18,6 +18,15 @@ jobs:
         run: /usr/bin/python3 --version && /usr/bin/python3 -m unittest -q
       - name: Newest Python
         run: python3 --version && make test
+  logic:
+    # a quick answer, and proof that only reading memory needs a Mac; the tests that ask macOS skip themselves
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 --version && make test
   windows-programs:
     runs-on: macos-latest
     timeout-minutes: 15

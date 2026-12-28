@@ -154,8 +154,10 @@ ES = {
         "informe anterior en este mismo Mac: solo falla si algo empeora respecto a él",
     "--target and --root are needed": "hacen falta --target y --root",
     "--size-mb goes from 16 to 512, in steps of 16": "--size-mb va de 16 a 512, de 16 en 16",
-    "build/exam.exe is missing: use the zip of a release, which brings it, or compile it with make":
-        "falta build/exam.exe: usa el zip de una versión, que ya lo trae, o compila con make",
+    "build/{name} is missing: use the zip of a release, which brings it, or compile it with make":
+        "falta build/{name}: usa el zip de una versión, que ya lo trae, o compila con make",
+    "kind of program: i386 examines the 32-bit part of the layer": "tipo de programa: i386 examina la parte de 32 bits de la capa",
+    "the card does not say that layer runs {arch} programs": "la ficha no dice que esa capa abra programas {arch}",
     "the card says that layer has no DX12": "la ficha dice que esa capa no trae DX12",
     "{n} probes × {runs}, seed {seed}": "{n} pruebas × {runs}, semilla {seed}",
     "against the baseline:": "frente a la referencia:",
@@ -245,6 +247,22 @@ ES = {
         "no dice si el contenido se perdió ({n} de {count} sin respuesta)",
     "it says the content is intact, and it changed ({n} of {count})": "dice que el contenido sigue intacto y cambió ({n} de {count})",
     "the memory use could not be read": "no se pudo leer el consumo",
+
+    # macos
+    "memory can be read only on a Mac": "la memoria solo se puede leer en un Mac",
+    "macOS did not answer {name}": "macOS no contestó {name}",
+    "the memory of a process could not be read: {why}": "no se pudo leer la memoria de un proceso: {why}",
+    "the list of processes could not be read": "no se pudo leer la lista de procesos",
+    "could not check that the game closed, look at it yourself: {why}": "no se pudo comprobar que el juego se cerró, míralo tú: {why}",
+
+    "not measured: {why}": "no se midió: {why}",
+
+    # restos de una medición cortada
+    "{path} was left by a memgov that was killed: if none is measuring now, delete it":
+        "{path} lo dejó un memgov que se cerró a la fuerza: si no hay ninguno midiendo, bórralo",
+    "folder of the game without leftovers of memgov": "carpeta del juego sin restos de memgov",
+    "if memgov is not measuring now, delete {paths}": "si memgov no está midiendo ahora, borra {paths}",
+    "program of a game: looks for leftovers of a memgov that was killed": "programa de un juego: busca restos de un memgov cerrado a la fuerza",
     "the {size} MB filled cannot be seen from outside (+{seen} MB)": "los {size} MB llenos no se ven desde fuera (+{seen} MB)",
     "it gave the memory back": "devolvió la memoria",
     "it gave the memory back in {s} s": "devolvió la memoria en {s} s",

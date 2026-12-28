@@ -22,6 +22,50 @@ APPEAR_S = 240
 WRAPPER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "build", "dxgi.dll")
 
 
+# lo que se pone junto al juego mientras se mide
+PLACED = ("dxgi.dll", "memgov.ini")
+# texto que solo lleva nuestra dxgi.dll, en cualquier versión: la de DXVK o la del propio juego no se confunden con ella
+SIGNATURE = b"memgov wrapper: "
+
+
+def is_32bit(exe):
+    """Lo dice la cabecera del .exe; si no se entiende, se trata como de 64.
+
+    Uno de .NET puede llevar cabecera de 32 y correr en 64: solo cuenta si exige 32 en sus propias opciones.
+    """
+    with open(exe, "rb") as f:
+        def number(at, size=4):
+            f.seek(at)
+            return int.from_bytes(f.read(size), "little")
+
+        pe = number(60)
+        if number(0, 2) != 0x5A4D or number(pe) != 0x4550 or number(pe + 4, 2) != 0x14C:
+            return False
+        options, dotnet = pe + 24, 0
+        if number(options + 92) > 14:
+            dotnet = number(options + 208)
+        if not dotnet:
+            return True
+        for n in range(number(pe + 6, 2)):
+            section = options + number(pe + 20, 2) + 40 * n
+            start = number(section + 12)
+            if start <= dotnet < start + number(section + 16):
+                return bool(number(number(section + 20) + dotnet - start + 16) & 2)
+        return False
+
+
+def left_behind(folder):
+    """Lo de memgov que quedó en la carpeta de un juego porque lo mataron antes de limpiar. → rutas"""
+    found = []
+    for name, mark in zip(PLACED, (SIGNATURE, b"[memgov]")):
+        path = os.path.join(folder, name)
+        if os.path.isfile(path):
+            with open(path, "rb") as f:
+                if mark in f.read():
+                    found.append(path)
+    return found
+
+
 class Usage:
     """Suma lo leído del disco por los procesos del juego, sin saltos cuando aparece o se cierra uno."""
 
@@ -29,11 +73,20 @@ class Usage:
         self.last, self.read = {}, 0
 
     def update(self, pids):
-        """→ (MB del mayor, bytes leídos); None si no se vio ninguno"""
-        now = {pid: u for pid, u in ((pid, macos.usage(pid)) for pid in pids) if u}
+        """→ (MB del mayor, bytes leídos); None si no se vio ninguno o si alguno no se dejó leer"""
+        now, unread = {}, {}
+        for pid in pids:
+            try:
+                u = macos.usage(pid)
+            except macos.Unreadable:
+                # se guarda lo último que se supo: al volver a leerlo se cuenta también lo de en medio
+                unread[pid] = self.last.get(pid)
+                continue
+            if u:
+                now[pid] = u
         self.read += sum(u[1] - self.last[pid] for pid, u in now.items() if pid in self.last)
-        self.last = {pid: u[1] for pid, u in now.items()}
-        return max((u[0] for u in now.values()), default=0), self.read if now else None
+        self.last = {**{pid: read for pid, read in unread.items() if read is not None}, **{pid: u[1] for pid, u in now.items()}}
+        return max((u[0] for u in now.values()), default=0), self.read if now and not unread else None
 
 
 def sample(usage, pids):
@@ -41,8 +94,24 @@ def sample(usage, pids):
     return Sample(time.time() * 1000, read, macos.swap_pages_read(), macos.pressure(), size)
 
 
+def follow(samples, usage, pids):
+    """Añade una muestra; si macOS no contesta queda un hueco, y un tirón dentro de un hueco sale «sin concluir»."""
+    try:
+        samples.append(sample(usage, pids))
+    except macos.Unreadable:
+        pass
+
+
 def close(pids):
     """Cierra el juego aunque el lanzador de la capa lo haya puesto en otro grupo de procesos, como hace CrossOver."""
+    try:
+        _close(pids)
+    except macos.Unreadable as e:
+        # un aviso y no un error: lo medido hasta aquí vale y no debe perderse
+        print(tr("could not check that the game closed, look at it yourself: {why}", why=show(e)), file=sys.stderr)
+
+
+def _close(pids):
     for sign in (signal.SIGTERM, signal.SIGKILL):
         for pid in pids():
             try:
@@ -82,6 +151,14 @@ def end_launcher(game):
             pass
 
 
+def look(running, known):
+    """Los procesos del juego ahora; si macOS no contesta, los que ya se conocían: el juego no se ha cerrado por eso."""
+    try:
+        return running()
+    except macos.Unreadable:
+        return known
+
+
 def record_external(command, exe, timeout, stop):
     """Lo mismo que `record` con un juego que abre otro programa (Steam): se espera a que aparezca y se mide desde ahí."""
     name, usage = os.path.basename(exe), Usage()
@@ -91,20 +168,21 @@ def record_external(command, exe, timeout, stop):
     until, pids = time.monotonic() + APPEAR_S, []
     while not pids and not stop.is_set() and time.monotonic() < until:
         stop.wait(0.5)
-        pids = running()
+        pids = look(running, pids)
     begun = looked = time.monotonic()
-    samples, end = [sample(usage, pids)], "timeout" if pids else "interrupted" if stop.is_set() else "not started"
+    samples, end = [], "timeout" if pids else "interrupted" if stop.is_set() else "not started"
     try:
+        samples.append(sample(usage, pids))
         while pids and time.monotonic() - begun < timeout:
             if stop.is_set():
                 end = "interrupted"
                 break
             if time.monotonic() - looked > 1:
-                pids, looked = running(), time.monotonic()
+                pids, looked = look(running, pids), time.monotonic()
                 if not pids:
                     end = "exit"
                     break
-            samples.append(sample(usage, pids))
+            follow(samples, usage, pids)
             stop.wait(PERIOD_S)
     finally:
         close(running)
@@ -130,8 +208,8 @@ def record(command, env, exe, timeout, stop):
                 end = "exit"
                 break
             if time.monotonic() - looked > 1:
-                pids, looked = macos.pids_running(name, others), time.monotonic()
-            samples.append(sample(usage, pids))
+                pids, looked = look(lambda: macos.pids_running(name, others), pids), time.monotonic()
+            follow(samples, usage, pids)
             stop.wait(PERIOD_S)
     finally:
         end_launcher(game)
@@ -235,9 +313,12 @@ def main(argv=None):
         p.error(tr("{option} goes from {low} to {high}", option="--timeout", low=5, high=7200))
     if a.limit_mb is not None and not 256 <= a.limit_mb <= 65536:
         p.error(tr("{option} goes from {low} to {high}", option="--limit-mb", low=256, high=65536))
-    for path in (exe, WRAPPER):
-        if not os.path.isfile(path):
-            p.error(tr("{path} does not exist", path=path))
+    if not os.path.isfile(exe):
+        p.error(tr("{path} does not exist", path=exe))
+    # un juego de 32 bits no puede cargar una dll de 64
+    wrapper = WRAPPER.replace(".dll", "32.dll") if is_32bit(exe) else WRAPPER
+    if not os.path.isfile(wrapper):
+        p.error(tr("{path} does not exist", path=wrapper))
     try:
         with open(a.target, encoding="utf-8") as f:
             profile = load(f.read())
@@ -252,9 +333,18 @@ def main(argv=None):
         command = profile.command(root, exe) + a.args
         if not os.access(command[0], os.X_OK):
             p.error(tr("cannot run {path}", path=command[0]))
-    placed = os.path.join(os.path.dirname(exe), "dxgi.dll")
-    settings = os.path.join(os.path.dirname(exe), "memgov.ini")
+    try:
+        macos.pressure()
+    except macos.Unreadable as e:
+        p.error(show(e))
+    placed, settings = (os.path.join(os.path.dirname(exe), name) for name in PLACED)
+    try:
+        forgotten = left_behind(os.path.dirname(exe))
+    except OSError as e:
+        p.error(show(e))
     for path in (placed, settings):
+        if path in forgotten:
+            p.error(tr("{path} was left by a memgov that was killed: if none is measuring now, delete it", path=path))
         if os.path.lexists(path):
             p.error(tr("the game already has {name}; it is left alone", name=os.path.basename(path)))
     # un aviso y no una excepción: así la limpieza y el informe terminan aunque se interrumpa en cualquier paso
@@ -272,13 +362,17 @@ def main(argv=None):
         if a.limit_mb:
             env["MEMGOV_LIMIT_MB"] = str(a.limit_mb)
         try:
-            shutil.copyfile(WRAPPER, placed)
+            shutil.copyfile(wrapper, placed)
             if a.launch:
                 with open(settings, "x", encoding="ascii") as f:
                     f.write(f"[memgov]\ntrace={windows_trace}\n" + (f"limit_mb={a.limit_mb}\n" if a.limit_mb else ""))
                 samples, end, code = record_external(a.launch, exe, a.timeout, stop)
             else:
                 samples, end, code = record(command, env, exe, a.timeout, stop)
+        except macos.Unreadable as e:
+            # antes de abrir el juego: después, un fallo así solo deja un hueco
+            print(tr("not measured: {why}", why=show(e)), file=sys.stderr)
+            return 3
         finally:
             for path in (placed, settings):
                 if os.path.exists(path):

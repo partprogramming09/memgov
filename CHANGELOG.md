@@ -2,6 +2,22 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.0] - 2026-12-27
+
+32-bit programs can be measured, and a Mac that does not answer is no longer taken for a result. A baseline saved with 0.4.1 is refused: save a new one.
+
+### Added
+- 32-bit games and layers: `memgov exam --arch i386` examines the 32-bit part of a layer, and `memgov observe` measures a 32-bit game, whose memory it called "not measured". Tried with FineWine.
+- `memgov doctor --game <exe>` says whether a memgov that was killed left its `dxgi.dll` or `memgov.ini` next to a game. `observe` says it too, instead of "the game already has dxgi.dll". A `dxgi.dll` of anyone else is not reported, and nothing is deleted.
+- [A JSON Schema of the layer card](docs/guides/layer-card.v1.schema.json), so that other tools can read the same file.
+
+### Changed
+- `make` also builds the 32-bit programs, with the `i686-w64-mingw32` compiler that llvm-mingw brings. If your compiler has another name, set `CXX32`.
+
+### Fixed
+- When macOS does not answer (`ps`, memory or swap), memgov asks again and then says so. It took the silence for "no processes": `observe` could end a session as if the game had closed, and `exam` could say that the probe closed by itself. A failed reading now ends as `inconclusive`, never as a fault of the layer.
+- Outside a Mac, `exam` and `observe` say they need one instead of ending in a traceback.
+
 ## [0.4.1] - 2026-12-27
 
 The exam is more reliable. A baseline saved with 0.4.0 is refused: save a new one.

@@ -11,6 +11,7 @@ import tempfile
 import time
 
 from . import compare, macos
+from .observe import look
 from .text import show, t, tr
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -98,7 +99,7 @@ def play(observer, exe, route, shots, title):
     pids = []
     while running() and not pids and time.monotonic() < until:
         time.sleep(1)
-        pids = macos.pids_running(name, others)
+        pids = look(lambda: macos.pids_running(name, others), [])
     if not pids:
         raise ToolError(t("the game never opened"))
     time.sleep(5)

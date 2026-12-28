@@ -165,6 +165,9 @@ def diff(before, after):
             raise NotComparable(t("a report was made by another version of memgov: measure again"))
         if not isinstance(r, dict) or not needed <= set(r):
             raise NotComparable(t("a report lacks the expected fields"))
+    # los informes de la 0.4.1 no lo decían: eran todos de 64 bits
+    if before.get("arch", "x86_64") != after.get("arch", "x86_64"):
+        raise NotComparable(t("the reports differ in {field}", field="arch"))
     same = ["memgov", "size_mb"] + (["wine_version"] if before["layer"] == after["layer"] else [])
     for k in same:
         if before[k] != after[k]:

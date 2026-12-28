@@ -6,6 +6,7 @@ import unittest
 from unittest import mock
 
 from memgov import doctor
+from memgov.observe import SIGNATURE
 from memgov.profile import Profile
 
 
@@ -48,6 +49,20 @@ class DoctorTest(unittest.TestCase):
         rows = doctor.checks(os.path.join(self.tmp.name, "no.json"), "/", {}, free=lambda: 100 << 30)
         self.assertEqual(rows[-1][:2], ("missing", "card of the layer"))
 
+
+    def test_leftovers_next_to_a_game(self):
+        with open(os.path.join(os.path.dirname(doctor.__file__), "..", "wrapper", "dxgi.cpp"), "rb") as f:
+            self.assertIn(SIGNATURE, f.read(), "sin esa frase no se reconocería la dll")
+        for name, files, found in (("clean", {}, []), ("the dll of another project", {"dxgi.dll": b"MZ dxvk"}, []), ("other settings", {"memgov.ini": b"[game]"}, []),
+                                   ("ours", {"dxgi.dll": b"MZ" + SIGNATURE, "memgov.ini": b"[memgov]\ntrace=x"}, ["dxgi.dll", "memgov.ini"])):
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                for file, content in files.items():
+                    with open(os.path.join(folder, file), "wb") as f:
+                        f.write(content)
+                rows = doctor.checks(None, None, {}, game=os.path.join(folder, "game.exe"))
+                ((state, _, fix),) = [r for r in rows if "leftovers" in r[1]]
+                self.assertEqual(state, "warning" if found else "ok")
+                self.assertEqual([f for f in ("dxgi.dll", "memgov.ini") if f in fix], found)
 
     def test_trial_tells_a_layer_that_answers_from_one_that_hangs_or_lies(self):
         exam = os.path.join(self.tmp.name, "exam.exe")

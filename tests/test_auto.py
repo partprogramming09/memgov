@@ -33,7 +33,7 @@ class RunningTest(unittest.TestCase):
                           "5 python3 -m memgov.observe game.exe", "6 mygame.exe", "7 Z:\\juegos\\Game.exe",
                           "8 C:\\j\\game.exe-helper", "9 C:\\j\\game.exe.bak\\other.exe", "10 C:\\j\\launcher.exe C:\\j\\game.exe",
                           "11 C:\\Program Files\\j\\game.exe -w", "12 \"C:\\j\\game.exe\" -w", "13 C:\\game.exe.d\\game.exe"])
-        with mock.patch("memgov.macos.subprocess.run", return_value=SimpleNamespace(stdout=rows)):
+        with mock.patch("memgov.macos.subprocess.run", return_value=SimpleNamespace(stdout=rows, returncode=0)):
             self.assertEqual(macos.pids_running("game.exe", {7}), [1, 2, 11, 12, 13])
 
 

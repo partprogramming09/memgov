@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -42,6 +44,7 @@ class Opened(Exception):
     pass
 
 
+@mock.patch.object(observe.macos, "pressure", lambda: 1)
 class LaunchTest(unittest.TestCase):
     def test_both_ways_of_opening_a_game(self):
         card = {"id": "x", "graphics_version": "1", "wine_version": "1", "launch": [sys.executable, "{exe}"], "api": ["d3d11"],
@@ -57,6 +60,41 @@ class LaunchTest(unittest.TestCase):
                 if flag == "--root":
                     self.assertEqual(opened.call_args[0][1]["DLLS"], "/layer/lib")
                 self.assertFalse(os.path.exists(tmp + "/dxgi.dll"), "el juego queda como estaba")
+
+
+class BlindTest(unittest.TestCase):
+    def test_a_mac_that_does_not_answer_leaves_the_game_as_it_was(self):
+        card = os.path.join(os.path.dirname(os.path.dirname(observe.__file__)), "layers", "mullion.json")
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("game.exe", "wrapper.dll"):
+                open(os.path.join(tmp, name), "w").close()
+            with mock.patch.object(observe, "WRAPPER", tmp + "/wrapper.dll"), mock.patch.object(observe.macos, "pressure", lambda: 1), \
+                    mock.patch.object(observe.macos, "pids_running", side_effect=observe.macos.Unreadable("x")), \
+                    mock.patch("signal.signal"), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(observe.main(["--target", card, "--launch", "false", "--out", tmp + "/out", tmp + "/game.exe"]), 3)
+            self.assertEqual(sorted(os.listdir(tmp)), ["game.exe", "out", "wrapper.dll"])
+
+
+def program(machine=0x14C, at=128, dotnet=None):
+    """Un .exe de una sección; `dotnet`: las opciones de su cabecera .NET"""
+    options = bytearray(224)
+    options[92:96] = (16).to_bytes(4, "little")
+    if dotnet is not None:
+        options[208:212] = (0x2010).to_bytes(4, "little")
+    section = bytes(12) + b"".join(n.to_bytes(4, "little") for n in (0x2000, 512, at + 512)) + bytes(16)
+    head = b"PE\0\0" + machine.to_bytes(2, "little") + (1).to_bytes(2, "little") + bytes(12) + (224).to_bytes(2, "little") + bytes(2) + options + section
+    return b"MZ" + bytes(58) + at.to_bytes(4, "little") + bytes(at - 64) + head.ljust(512, b"\0") + bytes(16 + 16) + (dotnet or 0).to_bytes(4, "little")
+
+
+class ArchTest(unittest.TestCase):
+    def test_reads_the_header_of_the_program(self):
+        for name, content, want in (("32", program(), True), ("64", program(0x8664), False), ("arm", program(0xAA64), False), ("a long start", program(at=9000), True),
+                                    (".NET for any", program(dotnet=1), False), (".NET that asks for 32", program(dotnet=3), True),
+                                    ("empty", b"", False), ("short", b"MZ", False), ("text", b"#!/bin/sh\n" * 20, False)):
+            with self.subTest(name), tempfile.NamedTemporaryFile() as f:
+                f.write(content)
+                f.flush()
+                self.assertEqual(observe.is_32bit(f.name), want)
 
 
 class EndLauncherTest(unittest.TestCase):
