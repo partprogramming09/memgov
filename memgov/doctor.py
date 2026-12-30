@@ -10,7 +10,7 @@ import tempfile
 from . import macos
 from .exam import EXAM
 from .observe import close, end_launcher, left_behind
-from .profile import ProfileError, load
+from .profile import ProfileError, read
 from .text import cause, show, t, tr
 
 OK, WARNING, MISSING = t("ok"), t("warning"), t("missing")
@@ -53,8 +53,7 @@ def checks(target, root, env, machine=platform.machine, system=platform.system, 
     if not target:
         return out
     try:
-        with open(target, encoding="utf-8") as f:
-            profile = load(f.read())
+        profile = read(target)
     except (OSError, ProfileError) as e:
         return out + [(MISSING, t("card of the layer"), cause(e))]
     add(True, t("card of the layer ({id})", id=profile.id), "")
@@ -98,8 +97,7 @@ def main(argv=None):
     prefix = os.environ.get("WINEPREFIX", "")
     # sin botella propia no se arranca nada: sería la del usuario
     if a.target and not any(state == MISSING for state, _, _ in rows) and os.path.isfile(os.path.join(prefix, "system.reg")):
-        with open(a.target, encoding="utf-8") as f:
-            started = trial(load(f.read()), os.path.abspath(a.root), EXAM)
+        started = trial(read(a.target), os.path.abspath(a.root), EXAM)
         rows.append((OK, t("the layer opens a program"), "") if started else
                     (MISSING, t("the layer opens a program"), t("no answer in {s} s: close leftovers with wineserver -k and create another WINEPREFIX", s=TRIAL_S)))
     for state, what, fix in rows:

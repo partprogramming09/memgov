@@ -56,6 +56,8 @@ ES = {
     "route of the game (routes/*.json)": "recorrido del juego (routes/*.json)",
     "sessions of each side, 1 to 10": "partidas de cada lado, 1 a 10",
     "seconds per session, loading included": "segundos por partida, con la carga incluida",
+    "leave the window on your own screen: needed while the Mac is locked, when macOS does not let windows be moved":
+        "deja la ventana en tu pantalla: hace falta con el Mac bloqueado, cuando macOS no deja mover ventanas",
     "command that leaves everything the same before each session, such as restoring the saved games":
         "orden que deja todo igual antes de cada partida, p. ej. reponer las partidas guardadas",
     "sidescreen is not in the PATH: it presses the keys and looks at the screen":
@@ -67,6 +69,9 @@ ES = {
     "valid: {mb} MB": "válida: {mb} MB",
     "inconclusive: one side has no valid session": "sin concluir: falta una partida válida de algún lado",
     "interrupted: game closed, no comparison": "interrumpido: juego cerrado, sin comparación",
+
+    "the report is cut": "el informe está a medias",
+    "the game closed before the time was up": "el juego se cerró antes de que acabara el tiempo",
 
     # compare
     "Compares reports of the same game without and with a limit: does it use less memory when it believes there is less?":
@@ -130,7 +135,7 @@ ES = {
     "Textures the game sets aside (DX12)": "Texturas apartadas por el juego (DX12)",
     "How much memory it tells the game there is": "Cuánta memoria le dice al juego que hay",
     "it was interrupted": "se interrumpió",
-    "it was cut off after {s} s": "se cortó a los {s} s",
+    "it was cut off after {s} s without progress": "se cortó tras {s} s sin avanzar",
     "the probe closed by itself": "la prueba se cerró sola",
     "invalid message: {why}": "mensaje no válido: {why}",
     "repeated message: {step}": "mensaje repetido: {step}",
@@ -148,7 +153,7 @@ ES = {
     "only this probe; it can be repeated": "solo esta prueba; se puede repetir",
     "1 to 50": "1 a 50",
     "16 to 512, in steps of 16": "16 a 512, de 16 en 16",
-    "seconds the layer may take in each repetition, 5 to 600": "segundos que puede tardar la capa en cada repetición, 5 a 600",
+    "seconds the layer may go without progress, 5 to 600": "segundos que puede pasar la capa sin avanzar, 5 a 600",
     "to repeat the same content": "para repetir el mismo contenido",
     "earlier report of this same Mac: it fails only if something got worse since":
         "informe anterior en este mismo Mac: solo falla si algo empeora respecto a él",
@@ -156,7 +161,9 @@ ES = {
     "--size-mb goes from 16 to 512, in steps of 16": "--size-mb va de 16 a 512, de 16 en 16",
     "build/{name} is missing: use the zip of a release, which brings it, or compile it with make":
         "falta build/{name}: usa el zip de una versión, que ya lo trae, o compila con make",
-    "kind of program: i386 examines the 32-bit part of the layer": "tipo de programa: i386 examina la parte de 32 bits de la capa",
+    "kind of program: i386 examines the 32-bit part of the layer, and aarch64 the ARM64 one": "tipo de programa: i386 examina la parte de 32 bits de la capa, y aarch64 la de ARM64",
+    "highest instant: {peak}   in use by the GPU at once, at most: {wired}   decompressed in RAM (whole Mac): {done}":
+        "instante más alto: {peak}   en uso por la gráfica a la vez, como mucho: {wired}   descomprimido en RAM (todo el Mac): {done}",
     "the card does not say that layer runs {arch} programs": "la ficha no dice que esa capa abra programas {arch}",
     "the card says that layer has no DX12": "la ficha dice que esa capa no trae DX12",
     "{n} probes × {runs}, seed {seed}": "{n} pruebas × {runs}, semilla {seed}",
@@ -173,6 +180,7 @@ ES = {
     "frames: {n}   usual: {time}": "fotogramas: {n}   normal: {time}",
     "stutters: {n}": "tirones: {n}",
     "times it asked for the limit: {n}": "consultas del límite: {n}",
+    "no picture in the last {s} s it was open: frozen, loading, minimized or closing": "sin imagen en los últimos {s} s que estuvo abierto: colgado, cargando, minimizado o cerrándose",
     "graphics memory of the game: not measured": "memoria gráfica del juego: no medida",
     "graphics memory of the game: created {made_mb} MB in {made} pieces, destroyed {destroyed_mb} MB in {destroyed}; at once, {live_peak_mb} MB at most":
         "memoria gráfica del juego: creó {made_mb} MB en {made} piezas, destruyó {destroyed_mb} MB en {destroyed}; a la vez, {live_peak_mb} MB como mucho",
@@ -238,6 +246,30 @@ ES = {
     "the probe failed in {what} ({hr:#x})": "la prueba falló en {what} ({hr:#x})",
     "the probe never reached the step {step}": "la prueba no llegó al paso {step}",
     "it answers {hr:#x}": "responde {hr:#x}",
+    "Small things made and let go hundreds of times (DX11)": "Cosas pequeñas creadas y soltadas cientos de veces (DX11)",
+    "Small things made and let go hundreds of times (DX12)": "Cosas pequeñas creadas y soltadas cientos de veces (DX12)",
+    "Different shaders made and let go (DX11)": "Sombreadores distintos creados y soltados (DX11)",
+    "Different shaders made and let go (DX12)": "Sombreadores distintos creados y soltados (DX12)",
+    "the memory use never settled between laps": "el consumo no se quedó quieto entre vueltas",
+    "after {n} made and let go, it stops growing or keeps less than {kb} KB of each: {mb} MB": "tras {n} creados y soltados deja de crecer o guarda menos de {kb} KB de cada uno: {mb} MB",
+    "it only grew at the end, so it is not known whether it goes on: {mb} MB": "solo creció al final, y no se sabe si sigue: {mb} MB",
+    "the memory use never settled after writing again": "el consumo no se quedó quieto tras volver a escribir",
+    "it changed the protection of read-only pages, which MEM_RESET must ignore": "cambió la protección de páginas de solo lectura, que MEM_RESET debe ignorar",
+    "it keeps some of each one let go, about {kb} KB, and no ceiling was seen: {mb} MB": "guarda algo de cada uno que se suelta, unos {kb} KB, y no se le vio tope: {mb} MB",
+    "it gave the memory back, but once written again only {mb} of {size} MB count: macOS sees less than the game uses":
+        "devolvió la memoria, pero al escribirla otra vez solo cuentan {mb} de {size} MB: macOS ve menos de lo que usa el juego",
+    "it announces {mb} MB of its own and {other} MB shared, and the Mac has {ram} for both": "anuncia {mb} MB propios y {other} MB compartidos, y el Mac tiene {ram} para los dos",
+    "the graphics memory limit of the Mac (iogpu.wired_limit_mb) was not the same": "el tope de memoria gráfica del Mac (iogpu.wired_limit_mb) no era el mismo",
+    "2048 ways of reading a texture at once (DX12)": "2048 formas de leer una textura a la vez (DX12)",
+    "40 query heaps for GPU times at once (DX12)": "40 grupos de medidas de tiempo de la gráfica a la vez (DX12)",
+    "it samples wrong even with few samplers: running out of them is not the cause": "lee mal incluso con pocos samplers: la causa no es que se acaben",
+    "with {count} different samplers at once, {n} of {count} read the wrong place and no call failed":
+        "con {count} samplers distintos a la vez, {n} de {count} leen donde no es y ninguna llamada falló",
+    "{count} different samplers at once, and all read the right place": "{count} samplers distintos a la vez, y todos leen donde deben",
+    "the GPU time came back as 0 in {n} of {count} query heaps": "el tiempo de la gráfica volvió como 0 en {n} de {count} grupos de medidas",
+    "{count} query heaps for GPU times at once, and all answer": "{count} grupos de medidas de tiempo a la vez, y todos responden",
+    "it refuses more query heaps for GPU times after {n} of {count} ({hr:#x}), with memory to spare":
+        "rechaza más grupos de medidas de tiempo tras {n} de {count} ({hr:#x}), y sobraba memoria",
     "the Mac ran out of memory or lost the graphics while releasing ({hr:#x})": "el Mac se quedó sin memoria o sin gráfica al soltar ({hr:#x})",
     "it refuses a valid call ({hr:#x})": "rechaza una llamada válida ({hr:#x})",
     "it lost content it had to keep": "perdió contenido que debía conservar",

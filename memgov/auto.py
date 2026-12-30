@@ -11,7 +11,8 @@ import tempfile
 import time
 
 from . import compare, macos
-from .observe import look
+from .observe import look, on_stop, writable
+from .profile import ProfileError, read
 from .text import show, t, tr
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -83,14 +84,26 @@ def why_invalid(changes, plays):
     return None
 
 
+def why_unusable(report):
+    """Motivo para dejar fuera un informe, o None: `compare` rechazaría la serie entera por uno solo."""
+    if report["status"] != "measured" or not report["peak_mb"]:
+        return report.get("reason") or t("not measured")
+    if report["end"] != "timeout":
+        return t("the game closed before the time was up")
+    return None
+
+
 def screen(*args, ok=(0,)):
     done = subprocess.run(["sidescreen", *map(str, args)], capture_output=True, text=True, timeout=150)
     if done.returncode not in ok:
         raise ToolError(f"sidescreen {args[0]}: {done.stderr.strip()}")
-    return json.loads(done.stdout)
+    try:
+        return json.loads(done.stdout)
+    except ValueError:
+        raise ToolError(f"sidescreen {args[0]}: {done.stdout.strip()[-200:]!r}")
 
 
-def play(observer, exe, route, shots, title):
+def play(observer, exe, route, shots, title, in_place=False):
     """Maneja el juego hasta que el observador lo cierra. → cambio de imagen en cada vuelta"""
     size, focus, start, loop = route
     name, others = os.path.basename(exe), {os.getpid(), observer.pid}
@@ -139,7 +152,9 @@ def play(observer, exe, route, shots, title):
                     time.sleep(0.4)
 
     changes, laps = [], 0
-    screen("attach", pids[-1], *(["--size", size] if size else []), "--seconds", 7200)
+    # con el Mac bloqueado macOS no deja mover ventanas, pero las teclas y las capturas sí llegan
+    where = ["--in-place"] if in_place else ["--size", size] if size else []
+    screen("attach", pids[-1], *where, "--seconds", 7200)
     try:
         screen("say", title)
         do(start)
@@ -179,7 +194,7 @@ def one(side, a, route, folder, title):
         observer = subprocess.Popen(command + [os.path.abspath(a.exe)] + a.args, cwd=ROOT, stdout=log,
                                     stderr=subprocess.STDOUT, start_new_session=True)
         try:
-            changes = play(observer, a.exe, route, shots, title)
+            changes = play(observer, a.exe, route, shots, title, a.in_place)
             observer.wait(60)
         finally:
             if observer.poll() is None:
@@ -194,7 +209,14 @@ def one(side, a, route, folder, title):
     reports = [f for f in os.listdir(folder) if f.endswith(".json")]
     if not reports:
         return None, t("the observer left no report (see observe.log)")
-    return os.path.join(folder, reports[0]), why_invalid(changes, any("key" in s for s in route[3]))
+    path = os.path.join(folder, reports[0])
+    try:
+        with open(path, encoding="utf-8") as f:
+            report = json.load(f)
+    except ValueError:
+        # el disco se llenó mientras se escribía
+        return None, t("the report is cut")
+    return path, why_unusable(report) or why_invalid(changes, any("key" in s for s in route[3]))
 
 
 def main(argv=None):
@@ -208,6 +230,8 @@ def main(argv=None):
     p.add_argument("--timeout", type=int, default=300, help=tr("seconds per session, loading included"))
     p.add_argument("--before",
                    help=tr("command that leaves everything the same before each session, such as restoring the saved games"))
+    p.add_argument("--in-place", action="store_true",
+                   help=tr("leave the window on your own screen: needed while the Mac is locked, when macOS does not let windows be moved"))
     p.add_argument("--out", default="results/auto")
     p.add_argument("exe")
     p.add_argument("args", nargs=argparse.REMAINDER)
@@ -225,11 +249,14 @@ def main(argv=None):
     try:
         with open(a.route, encoding="utf-8") as f:
             route = load_route(f.read())
-    except (OSError, RouteError) as e:
+        read(a.target)
+        writable(a.out)
+    except (OSError, UnicodeDecodeError, RouteError, ProfileError) as e:
         p.error(show(e))
+    if not os.path.isfile(a.exe):
+        p.error(tr("{path} does not exist", path=a.exe))
     # así una orden de cerrar pasa por la misma limpieza que Ctrl+C
-    signal.signal(signal.SIGTERM, signal.default_int_handler)
-    os.makedirs(a.out, exist_ok=True)
+    on_stop(signal.default_int_handler)
     out = os.path.abspath(tempfile.mkdtemp(prefix=time.strftime("%Y%m%d-%H%M%S-"), dir=a.out))
     good = {"base": [], "limited": []}
     for i, side in enumerate(order(a.pairs), 1):

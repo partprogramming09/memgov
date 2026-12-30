@@ -1,7 +1,7 @@
 # Contributing
 
 1. For a large change, open an issue first and tell the idea.
-2. Compile with `make CXX=<llvm-mingw clang++>` and run `make test`. Python 3.9 with no packages must keep working.
+2. Compile with `make CXX=<llvm-mingw clang++>` and run `make test`. Python 3.12 with no packages must keep working.
 3. A bug starts with the test that shows it. A new rule needs a healthy case that must not raise an alarm.
 4. After touching `wrapper/`, run `known_frames.exe` (600 frames) and `known_memory.exe` (193 MB created, 144 destroyed) in a real layer, each with `d3d11` and `d3d12`.
 5. After touching `probes/exam.cpp`, `memgov/exam.py` or `memgov/verdict.py`, run `probes/check_exam.py` in a real layer: every case as expected.

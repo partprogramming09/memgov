@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -55,6 +56,10 @@ class RealMacTest(unittest.TestCase):
     def test_reads_this_mac(self):
         self.assertGreater(macos.usage(os.getpid())[0], 0)
         self.assertIsNone(macos.usage(999_999))
+        self.assertIsNone(macos.details(999_999))
+        self.assertGreaterEqual(macos.details(os.getpid()).peak_mb, macos.usage(os.getpid())[0])
+        self.assertGreater(macos.decompressed_pages(), 0)
+        self.assertGreaterEqual(macos.gpu_limit_mb(), 0)
         self.assertIn(macos.pressure(), (1, 2, 4))
         self.assertGreater(macos.machine()["ram_mb"], 1024)
         with self.assertRaises(macos.Unreadable):
@@ -64,6 +69,34 @@ class RealMacTest(unittest.TestCase):
     def test_a_process_it_may_not_read_is_not_a_closed_one(self):
         with self.assertRaises(macos.Unreadable):
             macos.usage(1)
+
+
+@unittest.skipUnless(sys.platform == "darwin", "mide memoria de verdad")
+class PeakTest(unittest.TestCase):
+    def test_a_peak_between_two_readings_is_not_lost(self):
+        code = "import mmap,os,sys; b=mmap.mmap(-1,200<<20); [b.write(os.urandom(1<<20)) for _ in range(200)]; b.close(); print(1,flush=True); sys.stdin.read()"
+        with subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as game:
+            game.stdout.readline()
+            usage = observe.Usage()
+            now, _ = usage.update([game.pid])
+            game.stdin.close()
+        self.assertLess(now, 150)
+        self.assertGreaterEqual(usage.peak_mb, 200)
+
+
+@unittest.skipUnless(sys.platform == "darwin", "usa el ps del Mac")
+class AccentTest(unittest.TestCase):
+    def test_a_game_with_accents_is_found_in_any_locale(self):
+        composed = unicodedata.normalize("NFC", f"Pokémon Ñ {os.getpid()}.exe")
+        with subprocess.Popen(["bash", "-c", 'exec -a "Z:\\\\j\\\\$0" sleep 20', composed]) as game:
+            try:
+                time.sleep(0.3)
+                for locale in ("C", "en_US.UTF-8"):
+                    for form in ("NFC", "NFD"):
+                        with self.subTest(locale=locale, form=form), mock.patch.dict(os.environ, {"LC_ALL": locale}):
+                            self.assertEqual(macos.pids_running(unicodedata.normalize(form, composed), set()), [game.pid])
+            finally:
+                game.kill()
 
 
 class UsageTest(unittest.TestCase):
@@ -85,7 +118,9 @@ class UsageTest(unittest.TestCase):
 class ObserveTest(unittest.TestCase):
     """Un juego de mentira: lo que falle al leer macOS no corta la partida ni acusa a nadie."""
 
-    def record(self, pids=lambda *_: [os.getpid()], swap=lambda: 0, seconds=1.2):
+    def record(self, pids=None, swap=lambda: 0, seconds=1.2):
+        closes = time.monotonic() + seconds
+        pids = pids or (lambda *_: [os.getpid()] if time.monotonic() < closes else [])
         with mock.patch.multiple(macos, pids_running=mock.Mock(side_effect=pids), swap_pages_read=mock.Mock(side_effect=swap),
                                  pressure=lambda: 1, usage=lambda pid: (5, 0)), mock.patch.object(observe, "close"):
             return observe.record([sys.executable, "-c", f"import time; time.sleep({seconds})"], dict(os.environ), __file__, 20, threading.Event())
@@ -105,7 +140,9 @@ class ObserveTest(unittest.TestCase):
         self.assertEqual([s.label for s in judge(frames, samples).stutters], ["inconclusive"])
 
     def test_a_ps_that_fails_midway_keeps_the_known_processes(self):
-        answers = iter([[], [os.getpid()]])
+        game = subprocess.Popen(["sleep", "2.5"])
+        threading.Thread(target=game.wait).start()
+        answers = iter([[], [game.pid]])
 
         def pids(*_):
             try:

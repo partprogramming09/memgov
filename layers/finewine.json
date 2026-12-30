@@ -11,6 +11,6 @@
     "DRIRC_CONFIGDIR": "{root}/lib/kosmickrisp/drirc.d"
   },
   "api": ["d3d11", "d3d12"],
-  "arch": ["x86_64", "i386"],
+  "arch": ["x86_64", "i386", "aarch64"],
   "wrapper": "yes"
 }

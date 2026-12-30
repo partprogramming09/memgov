@@ -1,25 +1,27 @@
 """Examina una capa: ¿devuelve la memoria que un juego suelta y dice la verdad sobre su contenido?"""
 import argparse
+import glob
 import json
 import os
 import random
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 
 from . import FORMAT, VERSION, macos
-from .observe import close, end_launcher, save
-from .profile import ProfileError, load
+from .observe import close, end_launcher, on_stop, save, writable
+from .profile import ProfileError, read
 from .text import cause, show, t, tr
-from .verdict import (KEPT, OK, PROBES, UNKNOWN, MessageError, NotComparable, check, diff, exit_code, gate, judge, together)
+from .verdict import (KEPT, LAPS, OK, PROBES, UNKNOWN, MessageError, NotComparable, check, diff, exit_code, gate, judge, together)
 
 EXAM = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "build", "exam.exe")
-ARCHS = ("x86_64", "i386")
+# tipo de programa → lo que se añade al nombre del nuestro
+ARCHS = {"x86_64": "", "i386": "32", "aarch64": "arm64"}
 # más a la vez harían que unas pruebas retrasaran a otras
 AT_ONCE = 3
 # hay Wine que se cuelga si varios programas arrancan a la vez (medido: 10 de 118 aperturas de tres; de uno en uno, 0 de 100);
@@ -32,6 +34,8 @@ READ_EVERY_S, STEADY_READS, STEADY_MB, STEADY_MAX_S = 1, 7, 2, 25
 SLOW_EVERY_S, SLOW_READS, SLOW_MAX_S = 5, 5, 120
 # si el lanzador se va antes que la prueba, lo que tarda en verse o en terminar de escribir
 GONE_S = 3
+# aparte del 1, que significa que la capa incumple: un fallo de memgov no dice nada de ella
+CRASHED = 4
 INTERRUPTED = t("it was interrupted")
 PLAIN = {"mem_reset": t("Ordinary memory the game no longer needs"), "offer_texture": t("Textures the game lends (DX11)"),
          "offer_buffer": t("Data the game lends (DX11)"), "destroy11": t("Destroyed textures (DX11)"),
@@ -39,11 +43,17 @@ PLAIN = {"mem_reset": t("Ordinary memory the game no longer needs"), "offer_text
          "reload11": t("Change of level: release and load in a row (DX11)"),
          "reload12": t("Change of level: release and load in a row (DX12)"),
          "evict12": t("Textures the game sets aside (DX12)"),
+         "cycles11": t("Small things made and let go hundreds of times (DX11)"),
+         "cycles12": t("Small things made and let go hundreds of times (DX12)"),
+         "shaders11": t("Different shaders made and let go (DX11)"),
+         "shaders12": t("Different shaders made and let go (DX12)"),
+         "samplers12": t("2048 ways of reading a texture at once (DX12)"),
+         "timestamps12": t("40 query heaps for GPU times at once (DX12)"),
          "budget": t("How much memory it tells the game there is")}
 
 
 def program(arch):
-    return EXAM if arch == "x86_64" else EXAM.replace(".exe", "32.exe")
+    return EXAM.replace(".exe", ARCHS[arch] + ".exe")
 
 
 def offered(api):
@@ -81,6 +91,21 @@ def follow(read, wait, read_at, enough=None):
     return seen, at
 
 
+def wrote(pids):
+    """MB que escribieron en el disco; None si no se pudo leer"""
+    try:
+        return max((u.written >> 20 for u in map(macos.details, pids) if u), default=None)
+    except macos.Unreadable:
+        return None
+
+
+def forget(name, caches=None):
+    """Borra lo que la capa guardó en el disco para ese programa: el nombre es único, así que nadie volverá a usarlo."""
+    # 65538 es _CS_DARWIN_USER_CACHE_DIR, que Python no conoce por su nombre
+    for folder in glob.glob(os.path.join(glob.escape(caches or os.confstr(65538)), "*", glob.escape(name))):
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def wait_turn(stop):
     """Espera a que nadie esté abriendo → si le llegó el turno; False si se interrumpió antes."""
     while not stop.is_set():
@@ -89,8 +114,8 @@ def wait_turn(stop):
     return False
 
 
-def run_once(profile, root, exam, probe, size_mb, seed, timeout, stop, read_at=READ_AT_S):
-    """→ ({paso: mensaje con `mb`}, motivo si no terminó)"""
+def run_once(profile, root, exam, probe, size_mb, seed, timeout, stop, read_at=READ_AT_S, seen=None):
+    """→ ({paso: mensaje con `mb`}, motivo si no terminó); `seen` recibe cada lectura buena y los pasos de ese momento"""
     with tempfile.TemporaryDirectory() as tmp:
         # un nombre único: así se mide y se cierra solo este proceso
         name = f"memgov_{os.path.basename(tmp)}.exe"
@@ -99,18 +124,21 @@ def run_once(profile, root, exam, probe, size_mb, seed, timeout, stop, read_at=R
         command = profile.command(root, exe) + [probe, "Z:" + tmp.replace("/", "\\"), str(size_mb), str(seed)]
         pids = lambda: macos.pids_running(name, {os.getpid()})
         steps, turns, found = {}, 0, []
-        measuring, gone, reloading = 0, None, []
+        gone, reloading = None, []
 
         def read():
             try:
                 sizes = [u[0] for u in map(macos.usage, found) if u]
             except macos.Unreadable:
                 return None
+            if sizes and seen:
+                seen(max(sizes), steps)
             return max(sizes) if sizes else None
 
         if not wait_turn(stop):
             return steps, INTERRUPTED
         opening, begun = True, time.monotonic()
+        moved = begun
 
         def opened():
             nonlocal opening
@@ -134,12 +162,14 @@ def run_once(profile, root, exam, probe, size_mb, seed, timeout, stop, read_at=R
                         lines = f.read().split("\n")[:-1]
                 if lines or time.monotonic() - begun > OPENING_MAX_S:
                     opened()
-                if probe.startswith("reload") and "empty" in steps and "filled" not in steps:
+                if probe.startswith("reload") and "empty" in steps and "filled" not in steps or probe.startswith("shaders") and "start" in steps:
                     reloading.append(read())
+                elif seen and found:
+                    read()
                 if len(lines) <= len(steps):
-                    # medir no gasta el plazo: es tiempo del examen, no de la capa
-                    if time.monotonic() - begun - measuring > timeout:
-                        return steps, t("it was cut off after {s} s", s=timeout)
+                    # desde el último paso: una capa lenta que avanza no está atascada
+                    if time.monotonic() - moved > timeout:
+                        return steps, t("it was cut off after {s} s without progress", s=timeout)
                     if game.poll() is None or pids():
                         gone = None
                     else:
@@ -158,8 +188,8 @@ def run_once(profile, root, exam, probe, size_mb, seed, timeout, stop, read_at=R
                 steps[step] = message
                 if step in ("done", "error"):
                     return steps, None
-                if step in ("empty", "filled", "released"):
-                    started, found, destroys = time.monotonic(), pids(), probe.startswith("destroy")
+                if step in ("empty", "filled", "released", "rewritten", *LAPS):
+                    found, destroys = pids(), probe.startswith("destroy")
                     if step == "released":
                         base = steps["empty"]["mb"][-1] if destroys and "empty" in steps else None
                         message["mb"], message["at_s"] = follow(read, stop.wait, read_at, None if base is None else base + KEPT * size_mb)
@@ -170,13 +200,19 @@ def run_once(profile, root, exam, probe, size_mb, seed, timeout, stop, read_at=R
                         message["mb"] = [read()]
                         message["peak_mb"] = max((mb for mb in reloading + message["mb"] if mb is not None), default=None)
                     else:
+                        if step in LAPS:
+                            # lo escrito en el disco y el máximo con todos vivos: van al informe, no deciden
+                            message["written_mb"] = wrote(found)
+                            if probe.startswith("shaders"):
+                                message["peak_mb"], reloading = max((mb for mb in reloading if mb is not None), default=None), []
                         message["mb"], quiet = steady(read, stop.wait)
                         if not quiet:
                             message["restless"] = True
-                    measuring += time.monotonic() - started
                     turns += 1
                     with open(os.path.join(tmp, f"go{turns}"), "w"):
                         pass
+                # al final, porque medir no gasta el plazo: es tiempo del examen, no de la capa
+                moved = time.monotonic()
         except macos.Unreadable as e:
             # un fallo del Mac al medir no dice nada de la capa
             return steps, cause(e)
@@ -190,6 +226,7 @@ def run_once(profile, root, exam, probe, size_mb, seed, timeout, stop, read_at=R
                     pass
             end_launcher(game)
             close(pids)
+            forget(name)
 
 
 def exam(profile, root, exe, probes, runs, size_mb, seed, timeout, stop, ram_mb, say=lambda *_: None):
@@ -198,7 +235,11 @@ def exam(profile, root, exe, probes, runs, size_mb, seed, timeout, stop, ram_mb,
         probe, n = job
         if stop.is_set():
             return probe, (UNKNOWN, INTERRUPTED), {}
-        steps, why = run_once(profile, root, exe, probe, size_mb, seed + n, timeout, stop)
+        try:
+            steps, why = run_once(profile, root, exe, probe, size_mb, seed + n, timeout, stop)
+        except OSError as e:
+            # por ejemplo, el disco lleno: se pierde esta repetición y no las que ya salieron
+            steps, why = {}, cause(e)
         result = (UNKNOWN, why) if why else judge(probe, size_mb, steps, ram_mb)
         say(f"  {probe} {n + 1}/{runs}: {show(result[0])} · {show(result[1])}")
         return probe, result, steps
@@ -221,7 +262,7 @@ def wine_reported(probes):
 
 
 def table(r):
-    lines = [f"{r['layer']} · " + ("32 bits · " if r["arch"] == "i386" else "") + f"{r['graphics_version']} · Wine: {r['wine_version']}"
+    lines = [f"{r['layer']} · " + {"i386": "32 bits · ", "aarch64": "ARM64 · "}.get(r["arch"], "") + f"{r['graphics_version']} · Wine: {r['wine_version']}"
              + (" (" + tr("it answers {version}", version=r["wine_reported"]) + ")" if r["wine_reported"] else "")
              + (" · " + tr("only a hint, fewer than 3 repetitions") if r["runs"] < 3 else "")]
     for name, p in r["probes"].items():
@@ -246,7 +287,7 @@ def compare(paths, p):
             with open(path, encoding="utf-8") as f:
                 reports.append(json.load(f))
         rows, notes = diff(*reports)
-    except (OSError, ValueError, KeyError, TypeError, NotComparable) as e:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, NotComparable) as e:
         p.error(show(e))
     show_changes(rows, notes)
     return 0
@@ -271,17 +312,25 @@ def load_baseline(path, header, probes):
 
 
 def main(argv=None):
+    try:
+        return examine(argv)
+    except Exception:
+        traceback.print_exc()
+        return CRASHED
+
+
+def examine(argv):
     p = argparse.ArgumentParser(prog="memgov.exam", description=tr(
         "Examines a layer: does it give back the memory a game releases, and does it tell the truth about its content?"))
     p.add_argument("--compare", nargs=2, metavar=("BEFORE", "AFTER"), help=tr("compares two reports instead of examining"))
     p.add_argument("--target", help=tr("card of the layer (layers/*.json)"))
     p.add_argument("--root", help=tr("folder where it is installed"))
     p.add_argument("--probe", action="append", choices=list(PROBES), help=tr("only this probe; it can be repeated"))
-    p.add_argument("--arch", choices=ARCHS, default=ARCHS[0], help=tr("kind of program: i386 examines the 32-bit part of the layer"))
+    p.add_argument("--arch", choices=list(ARCHS), default="x86_64", help=tr("kind of program: i386 examines the 32-bit part of the layer, and aarch64 the ARM64 one"))
     p.add_argument("--runs", type=int, default=5, help=tr("1 to 50"))
     p.add_argument("--size-mb", type=int, default=256, help=tr("16 to 512, in steps of 16"))
     p.add_argument("--timeout", type=int, default=60,
-                   help=tr("seconds the layer may take in each repetition, 5 to 600"))
+                   help=tr("seconds the layer may go without progress, 5 to 600"))
     p.add_argument("--seed", type=int, help=tr("to repeat the same content"))
     p.add_argument("--out", default="results/exam", help=tr("folder of the report"))
     p.add_argument("--baseline", metavar="REPORT",
@@ -299,8 +348,7 @@ def main(argv=None):
         if not ok:
             p.error(show(why))
     try:
-        with open(a.target, encoding="utf-8") as f:
-            profile = load(f.read())
+        profile = read(a.target)
     except (OSError, ProfileError) as e:
         p.error(show(e))
     root, seed = os.path.abspath(a.root), random.randrange(1 << 31) if a.seed is None else a.seed
@@ -308,8 +356,7 @@ def main(argv=None):
     if not os.access(command, os.X_OK):
         p.error(tr("cannot run {path}", path=command))
     stop = threading.Event()
-    for s in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(s, lambda *_: stop.set())
+    on_stop(lambda *_: stop.set())
     able = offered(profile.api)
     if a.arch not in profile.arch:
         p.error(tr("the card does not say that layer runs {arch} programs", arch=a.arch))
@@ -328,16 +375,20 @@ def main(argv=None):
             base = load_baseline(a.baseline, header, probes)
         except (OSError, ValueError, KeyError, TypeError, AttributeError, NotComparable) as e:
             p.error(f"--baseline: {show(e)}")
+    try:
+        writable(a.out)
+    except OSError as e:
+        p.error(f"--out: {show(e)}")
     print(f"{profile.id}: " + tr("{n} probes × {runs}, seed {seed}", n=len(probes), runs=a.runs, seed=seed), flush=True)
     results = exam(profile, root, program(a.arch), probes, a.runs, a.size_mb, seed, a.timeout, stop, mac["ram_mb"],
                    lambda text: print(text, flush=True))
     ours = os.path.join(os.path.dirname(os.path.dirname(EXAM)), "layers", os.path.basename(a.target))
     card = f"layers/{os.path.basename(a.target)}" if os.path.realpath(a.target) == os.path.realpath(ours) else "<card>"
+    arch = "" if a.arch == "x86_64" else f"--arch {a.arch} "
     for name, r in results.items():
         r["repeat"] = (f"python3 -m memgov.exam --target {card} --root <installation> "
-                       f"{'' if a.arch == ARCHS[0] else f'--arch {a.arch} '}--probe {name} --runs {a.runs} --size-mb {a.size_mb} --timeout {a.timeout} --seed {seed}")
+                       f"{arch}--probe {name} --runs {a.runs} --size-mb {a.size_mb} --timeout {a.timeout} --seed {seed}")
     report = {**header, "wine_reported": wine_reported(results), "interrupted": stop.is_set(), "probes": results}
-    os.makedirs(a.out, exist_ok=True)
     path = save(a.out, profile.id, report)
     print(table(report) + "\n  " + tr("report: {path}", path=path))
     if base is None:

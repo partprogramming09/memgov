@@ -12,6 +12,8 @@ Input → transformation → output: a layer and a program → what it did, and 
 |---|---|---|
 | `probes/exam.cpp` | asks for memory, fills it, lets it go; writes each step | decide whether that is right |
 | `probes/planted.cpp` | the same exam with a planted fault between it and the layer, for `probes/check_exam.py` | judge a layer |
+| `probes/gallery.cpp` | shows in a window what some probes count, with their same code | give a verdict |
+| `probes/gallery.py` | runs a memory probe of the exam and hands each reading to that window | touch the program it measures |
 | `probes/` (the rest) | programs with known numbers, to test memgov itself | measure |
 | `…32.exe`, `dxgi32.dll` | the same programs built for 32-bit games | have code of their own |
 | `wrapper/dxgi.cpp` | sits between game and layer; notes frames and pieces | change an answer, except the simulated limit |

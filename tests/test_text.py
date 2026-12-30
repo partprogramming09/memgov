@@ -38,7 +38,7 @@ def says_words(node):
         return says_words(node.left) or says_words(node.right)
     if isinstance(node, ast.IfExp):
         return says_words(node.body) or says_words(node.orelse)
-    return isinstance(node, ast.Constant) and isinstance(node.value, str) and any(c.isalpha() for c in node.value.replace("--baseline", ""))
+    return isinstance(node, ast.Constant) and isinstance(node.value, str) and any(c.isalpha() for c in node.value.replace("--baseline", "").replace("--out", ""))
 
 
 class TranslationTest(unittest.TestCase):
@@ -60,8 +60,8 @@ class TranslationTest(unittest.TestCase):
                 called = getattr(node.func, "attr", getattr(node.func, "id", ""))
                 texts = [k.value for k in node.keywords if k.arg in ("help", "description")] + (node.args if called in ("error", "exit", "print") else [])
             found += [f"{name}:{node.lineno}" for text in texts if says_words(text)]
-        # la versión, el de sidescreen en sus propias palabras y el aviso de que el idioma pedido no existe
-        self.assertEqual(sorted(f.split(":")[0] for f in found), ["__main__.py", "auto.py", "text.py"], found)
+        # la versión, los dos de sidescreen en sus propias palabras y el aviso de que el idioma pedido no existe
+        self.assertEqual(sorted(f.split(":")[0] for f in found), ["__main__.py", "auto.py", "auto.py", "text.py"], found)
 
 
 class ShowTest(unittest.TestCase):
@@ -84,7 +84,7 @@ class ShowTest(unittest.TestCase):
 
     def test_reports_stay_in_english(self):
         with SPANISH:
-            v, why = verdict.judge("budget", 256, {"budget": {"hr": 0, "budget_mb": 0, "notice_hr": 0}, "done": {}}, 16384)
+            v, why = verdict.judge("budget", 256, {"budget": {"hr": 0, "budget_mb": 0, "other_mb": 0, "notice_hr": 0}, "done": {}}, 16384)
             self.assertEqual(json.loads(json.dumps([v, why])), ["breaks", "it gives no memory limit"])
             self.assertIsInstance(cause(ValueError(why)), Text)
 

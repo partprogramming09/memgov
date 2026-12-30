@@ -13,15 +13,15 @@ Each measurement leaves one JSON file. `v` is the version of the format: a chang
 | Field | Meaning |
 |---|---|
 | `v`, `memgov` | version of the format and of memgov |
-| `mac` | `macos`, `chip`, `ram_mb`, `battery` (true on battery), `swap_used_mb`, `pressure` (1 normal, 2 warning, 4 critical) when it started |
+| `mac` | `macos`, `chip`, `ram_mb`, `battery` (true on battery), `swap_used_mb`, `pressure` (1 normal, 2 warning, 4 critical) when it started, and `gpu_limit_mb`, a limit of graphics memory set by hand (0: the one macOS brings) |
 | `layer`, `graphics_version`, `wine_version` | from the card |
 | `wine_reported` | the version Wine itself gave; `""` if it is not Wine, `null` if no probe finished or the answers differ |
-| `arch` | kind of program that examined: `x86_64` or `i386` (32 bits); reports without it are `x86_64` |
+| `arch` | kind of program that examined: `x86_64`, `i386` (32 bits) or `aarch64` (ARM64); reports without it are `x86_64` |
 | `size_mb`, `runs`, `seed` | options used |
 | `interrupted` | someone stopped it: do not trust what is missing |
 | `probes` | one entry per probe, below |
 
-Probes: `mem_reset`, `offer_texture`, `offer_buffer`, `destroy11`, `destroy12`, `reload11`, `reload12`, `evict12`, `budget`. Each one has:
+Probes: `mem_reset`, `offer_texture`, `offer_buffer`, `destroy11`, `destroy12`, `reload11`, `reload12`, `evict12`, `cycles11`, `cycles12`, `shaders11`, `shaders12`, `samplers12`, `timestamps12`, `budget`. Each one has:
 
 | Field | Meaning |
 |---|---|
@@ -33,12 +33,12 @@ Probes: `mem_reset`, `offer_texture`, `offer_buffer`, `destroy11`, `destroy12`, 
 | Verdict | Meaning |
 |---|---|
 | `passes` | does what the probe expects |
-| `improvable` | legal, but the memory does not come back, or comes back late |
+| `improvable` | legal, but the memory does not come back, or comes back late, or the layer runs out before the Mac does |
 | `not implemented` | the layer says it does not have it |
 | `breaks` | breaks something Microsoft documents |
 | `inconclusive` | the exam failed or the repetitions disagree |
 
-`steps` holds the raw data. `empty`, `filled` and `released` carry `mb`, the memory of the process at each reading; `released` also has `at_s`, the seconds since it let go. In `reload11` and `reload12`, `filled` has `peak_mb`, the most memory seen while the probe changed levels four times. `restless` means memory never settled. `hr` and `notice_hr` are the Windows result codes. `restored` counts the pieces: `count`, `answered`, `changed` and `damaged`. `budget` has `budget_mb`. `error` has `what` failed. `done` closes the probe and carries `wine`, the version Wine gave.
+`steps` holds the raw data. `empty`, `filled` and `released` carry `mb`, the memory of the process at each reading; `released` also has `at_s`, the seconds since it let go. In `reload11` and `reload12`, `filled` has `peak_mb`, the most memory seen while the probe changed levels four times. In `mem_reset`, `rewritten` has the `mb` after writing everything again, and `unlocked`, 1 if read-only pages stopped being so. In `cycles*` and `shaders*`, `start`, `lap1`, `lap2` and `lap3` have `count`, how many were made and let go in each, the `mb` left, `peak_mb`, the most seen meanwhile (only `shaders*`), and `written_mb`, written to disk since the program started, which no verdict uses. `restless` means memory never settled. `hr` and `notice_hr` are the Windows result codes. `restored` counts the pieces: `count`, `answered`, `changed` and `damaged`. `budget` has `budget_mb`, `other_mb`, what it announces as shared memory (0 also when that call fails: see `other_hr`), `cookie`, and `told_at_once`, 1 if the notice came on registering; Microsoft promises neither of these last two. `samplers` has `count`, the samplers alive at once, `made`, the largest heap accepted, `wrong`, how many read the wrong place, and `few_wrong`, the same with an eighth of them. `heaps` has `count`, the query heaps asked for, `made`, `blank`, how many gave 0 as a GPU time. In both, `spare_hr` is the answer to 64 MB more after a refusal. `error` has `what` failed. `done` closes the probe and carries `wine`, the version Wine gave.
 
 ## Game (`memgov observe`)
 
@@ -50,6 +50,10 @@ Probes: `mem_reset`, `offer_texture`, `offer_buffer`, `destroy11`, `destroy12`, 
 | `end`, `exit_code`, `timeout_s` | `exit`, `timeout`, `interrupted` or `not started` |
 | `limit_mb`, `lowered_answers` | the memory the game was told, and how many times it saw it |
 | `peak_mb`, `mb_every_10s` | memory of the game: highest, and one reading every 10 s, which can miss a short peak |
+| `exact_peak_mb` | highest memory macOS itself noted for the game: no peak is missed, and loading counts too |
+| `wired_peak_mb` | the most in use at once that cannot be compressed or swapped: in a game, almost all of it is what the GPU is using. Read every so often, so it can miss a peak. It is not a leak detector: it drops when the GPU rests |
+| `mac_decompressed_mb` | memory the whole Mac had to unpack during the session. A lot of it means the Mac was short of RAM even with no swap; it cannot be matched to one stutter |
+| `mac_gpu_limit_mb` | limit of graphics memory set by hand; 0 is the one macOS brings |
 | `max_pressure`, `mac_swap_pages` | of the whole Mac, not only the game |
 | `game_disk_mb` | read from disk by the game: files and swap together |
 
@@ -60,8 +64,9 @@ Only when the wrapper could be read:
 | `frames`, `median_frame_ms` | frames shown and their usual time |
 | `budget_queries` | times the game asked how much memory there is |
 | `clean_end` | the last lines arrived |
+| `silent_end_s` | seconds the game stayed open after its last frame; `null` if its memory was never read. A frozen game shows no more stutters: a high number means frozen, loading, minimized or slow to close |
 | `swap_between_stutters` | share of calm readings that also had swap: the higher, the less a coincidence means |
-| `stutters` | each with `at_s`, `ms` and `swap`: `coincides`, `does not coincide` or `inconclusive` |
+| `stutters` | each with `at_s`, `ms` and `swap`: `coincides`, `does not coincide` or `inconclusive`, which includes reading from disk less than 1 KB per ms of stutter: too little to explain it |
 | `graphics` | what the game created, below; `null` if the layer does not let it be counted |
 
 | `graphics` | Meaning |

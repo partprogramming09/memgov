@@ -14,7 +14,7 @@
       "description": "Command and arguments. {root} becomes the folder where the layer is installed and {exe}, an argument of its own, the program."
     },
     "api": {"type": "array", "minItems": 1, "items": {"enum": ["d3d11", "d3d12"]}, "description": "The versions of Direct3D the layer itself answers, not Wine in its place."},
-    "arch": {"type": "array", "minItems": 1, "items": {"enum": ["x86_64", "i386"]}, "description": "The kinds of Windows program the layer runs: i386 are the 32-bit ones."},
+    "arch": {"type": "array", "minItems": 1, "items": {"enum": ["x86_64", "i386", "aarch64"]}, "description": "The kinds of Windows program the layer runs: i386 are the 32-bit ones and aarch64 the ARM64 ones."},
     "wrapper": {"enum": ["yes", "no", "untested"], "description": "Whether the dxgi.dll of memgov observe was seen working in this layer."},
     "env": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Environment variables. {root} is replaced here too."}
   }

@@ -2,7 +2,6 @@
 """Pone a prueba el propio examen en una capa real: fallos sembrados que debe notar y rarezas sanas que no debe acusar."""
 import argparse
 import os
-import signal
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -10,17 +9,28 @@ from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 from memgov import exam, macos  # noqa: E402
+from memgov.observe import on_stop  # noqa: E402
 from memgov.profile import load  # noqa: E402
 
 BLAME, FINE = ("breaks",), ("passes", "improvable")
 OFFERS = [("reclaim_lies", BLAME, "it changed (1 of 16)"), ("reclaim_silent", BLAME, "16 of 16 without an answer"), ("offer_refuses", BLAME, "refuses a valid call"),
           ("reclaim_admits", FINE, ""), ("reclaim_true_is_2", FINE, ""), ("reclaim_answers", FINE, ""), ("offer_absent", ("not implemented",), ""), ("offer_gpu_lost", ("inconclusive",), "lost the graphics")]
 CASES = [("mem_reset", "undo_lies", BLAME, "it changed (1 of 16)"), ("mem_reset", "reset_neighbours", BLAME, "had to keep"), ("mem_reset", "reset_frees", ("passes",), ""),
+         ("mem_reset", "reset_uncounted", ("improvable",), "written again"), ("mem_reset", "reset_unlocks", BLAME, "protection of read-only"),
+         *((probe, *case) for probe in ("cycles11", "cycles12", "shaders11", "shaders12") for case in (("grows", ("improvable",), "it keeps some"),
+                                       # las capas de verdad ya guardan algo de cada shader de DX11: con esa base no puede salir limpio
+                                       ("hoards", FINE if probe == "shaders11" else ("passes",), ""))),
          *((probe, *case) for probe in ("offer_texture", "offer_buffer") for case in OFFERS),
          ("destroy11", "leaks", ("improvable",), "it keeps"), ("destroy12", "leaks", ("improvable",), "it keeps"), ("destroy11", "late", ("passes",), "gave the memory back in"),
          ("reload11", "leaks", ("improvable",), "still there"), ("reload12", "leaks", ("improvable",), "still there"),
          ("evict12", "evict_mixes", BLAME, "it changed (1 of 16)"), ("evict12", "evict_absent", ("not implemented",), ""),
-         ("budget", "budget_zero", BLAME, "no memory limit"), ("budget", "budget_too_much", ("improvable",), "1048576 MB")]
+         ("samplers12", "samplers_run_out", BLAME, "256 of 512"), ("samplers12", "samplers_one_wrong", BLAME, "1 of 512"),
+         ("samplers12", "samplers_all_wrong", ("inconclusive",), "even with few"), ("samplers12", "samplers_rounded", ("passes",), ""),
+         ("samplers12", "samplers_refused", BLAME, "refuses a valid call"), ("samplers12", "samplers_no_memory", ("inconclusive",), "CreateDescriptorHeap"),
+         ("timestamps12", "heaps_run_out", ("improvable",), "6 of 12"), ("timestamps12", "heaps_blank", BLAME, "1 of 12"), ("timestamps12", "heaps_same_time", ("passes",), ""),
+         ("timestamps12", "heaps_absent", ("not implemented",), ""), ("timestamps12", "heaps_no_memory", ("inconclusive",), "CreateQueryHeap"),
+         ("budget", "budget_zero", BLAME, "no memory limit"), ("budget", "budget_too_much", ("improvable",), "1048576 MB"),
+         ("budget", "budget_twice", ("improvable",), "for both")]
 
 
 def main():
@@ -36,8 +46,7 @@ def main():
         p.error("build/planted.exe is missing: compile it with make")
 
     stop = threading.Event()
-    for s in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(s, lambda *_: stop.set())
+    on_stop(lambda *_: stop.set())
 
     def one(case):
         probe, plant, wanted, why = case

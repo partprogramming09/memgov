@@ -2,6 +2,46 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.0] - 2026-12-29
+
+Six more probes, ARM64 programs, and a measurement that survives what fails midway. Python 3.12 or newer is needed. A baseline saved with 0.5.0 is refused: save a new one.
+
+### Added
+- `memgov exam` has two more probes for DirectX 12, about limits of Metal that a game meets as a wrong picture or a false "out of memory":
+  - `samplers12`: 2048 different samplers at once, the most Direct3D 12 allows, and whether each one reads the right place.
+  - `timestamps12`: 40 query heaps for GPU times at once, as Unreal Engine 5 asks for, and whether a refusal is really about memory.
+- Four more probes look for memory that stays behind little by little, after three equal laps:
+  - `cycles11`, `cycles12`: 1200 rounds of small textures, buffers, queries, views, lists and fences.
+  - `shaders11`, `shaders12`: 600 and 300 different shaders. The report also says how much the layer wrote to disk.
+- `mem_reset` writes again on the memory it gave up and checks that macOS counts it. It also checks that read-only pages stay that way.
+- `budget` also reads the shared memory the layer announces. Its own plus the shared, above the RAM of the Mac, is `improvable`.
+- ARM64 programs of Windows: `memgov exam --arch aarch64`, and `memgov observe` gives an ARM64 game its own `dxgi.dll`. Before, it got the one for x86_64. Tried with FineWine.
+- The reports of `observe` have the exact peak of the game (`exact_peak_mb`), the most the GPU used at once (`wired_peak_mb`), what the whole Mac had to unpack (`mac_decompressed_mb`) and the graphics memory limit, if someone set one.
+- `gallery.exe`: see in a window the limits of `samplers12` and `timestamps12`, and what a layer answers about lent textures, one tile per thing asked for.
+- `probes/gallery.py levels|shaders|leaks`: the same for memory. It runs a probe of the exam and draws, as it goes, what macOS counts for it.
+- `memgov auto --in-place` leaves the window of the game where it is, so it also works while the Mac is locked.
+- `probes/check_exam.py` has 22 more planted cases, 50 in all.
+- The reports of `observe` have `silent_end_s`: how long the game stayed open without showing a frame at the end. A frozen game gave "0 stutters" and looked healthy; above 5 s the summary says it.
+
+### Changed
+- `memgov exam` ends with 4 when memgov itself fails. It ended with 1, which means that the layer breaks a promise or got worse.
+- `memgov auto` leaves out a session that was not measured or whose game closed early, and says why. One of those made the comparison of the whole series fail at the end.
+- **Python 3.12 or newer is needed.** It was 3.9, the one in Apple's command line tools, which stopped getting security fixes in October 2025. With an older one, memgov now says so and ends with 2.
+
+### Fixed
+- Closing the window of the terminal while measuring left the game open and memgov's `dxgi.dll` next to it. It now cleans up as with Ctrl+C. With `nohup` it goes on measuring.
+- A report folder that cannot be written is refused before measuring, not after, when the whole measurement was lost. The same for the baseline of `examples/check-layer.sh`, which besides ended with 1, as if the layer had got worse.
+- `--timeout` of `memgov exam` counts the seconds without progress, not the whole repetition. A slow layer that went on working was cut off as `inconclusive`: `shaders12` in 32 bits, 3 of 3 times on FineWine.
+- `memgov exam` loses only one repetition, not all of them, if the disk fills up.
+- `memgov observe` ignored the `WINEDLLOVERRIDES` of the card, so it could measure with other libraries than the ones the card asks for.
+- `memgov observe --launch` works with a command that stays open while the game runs, such as Steam itself. It was cut after a minute and the game was left open.
+- `memgov observe` goes on until the game closes if the launcher of the layer ends before it.
+- A game with accents in its name was not found with `LC_ALL=C`, or if the disk writes the accent another way: its memory was "not measured".
+- A card that is not text, or a `--launch` command that fails, gives a message instead of a Python error.
+- `memgov observe` no longer says `coincides` when the game read almost nothing from disk during a stutter. With the Mac out of RAM, 9 of 27 pauses with no relation to memory got that label because of 4 to 36 KB. Below 1 KB per ms of stutter it now says `inconclusive`.
+- `examples/check-layer.sh` no longer saves a baseline with an inconclusive probe, which later runs could never compare. It says which one and ends with 3.
+- `memgov exam` erases what the layer kept on disk for each of its programs. Every repetition left a folder with its name in the cache of the user, never used again. Folders from earlier versions stay in `$(getconf DARWIN_USER_CACHE_DIR)`, in one folder per layer, and are called `memgov_tmp*.exe`: they can be deleted.
+
 ## [0.5.0] - 2026-12-27
 
 32-bit programs can be measured, and a Mac that does not answer is no longer taken for a result. A baseline saved with 0.4.1 is refused: save a new one.

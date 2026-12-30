@@ -37,4 +37,6 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except KeyboardInterrupt:
-        sys.exit(tr("interrupted"))
+        # con el texto como salida daría 1, que en el examen significa que la capa incumple
+        print(tr("interrupted"), file=sys.stderr)
+        sys.exit(130)

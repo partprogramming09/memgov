@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
 from memgov import exam, macos
-from memgov.profile import Profile, load
+from memgov.profile import Profile, read
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # para no contar los procesos de otra suite que corra a la vez
@@ -43,6 +43,8 @@ class FakeLayerTest(unittest.TestCase):
         cases = [("frees", 20, "passes", "gave the memory back"), ("keeps", 20, "improvable", "gives nothing back"), ("orphan", 20, "passes", "gave the memory back"), ("lies", 20, "breaks", "changed"),
                  ("silent", 20, "breaks", "does not say"), ("crash", 20, "inconclusive", "closed by itself"), ("garbage", 20, "inconclusive", "invalid message"),
                  ("hang", 3, "inconclusive", "cut off"),
+                 # una capa lenta que sigue avanzando no está atascada
+                 ("slow", 1.5, "passes", "gave the memory back"),
                  # medir no gasta el plazo de la capa
                  ("frees", 2, "passes", "gave the memory back")]
         with ThreadPoolExecutor(3) as pool:
@@ -111,9 +113,19 @@ class FollowTest(unittest.TestCase):
                 self.assertEqual((seen[-1], at[-1]), (last, seconds))
 
 
+class ForgetTest(unittest.TestCase):
+    def test_it_erases_only_what_was_kept_for_that_program(self):
+        with tempfile.TemporaryDirectory() as caches:
+            for folder in ("one/memgov_a.exe", "two/memgov_a.exe", "one/memgov_b.exe", "one/game.exe"):
+                os.makedirs(os.path.join(caches, folder, "inside"))
+            exam.forget("memgov_a.exe", caches)
+            self.assertEqual(sorted(os.listdir(os.path.join(caches, "one"))), ["game.exe", "memgov_b.exe"])
+            self.assertEqual(os.listdir(os.path.join(caches, "two")), [])
+
+
 class ProbesTest(unittest.TestCase):
     def test_only_what_the_layer_offers(self):
-        self.assertEqual(exam.offered(["d3d11"]), ["mem_reset", "offer_texture", "offer_buffer", "destroy11", "reload11", "budget"])
+        self.assertEqual(exam.offered(["d3d11"]), ["mem_reset", "offer_texture", "offer_buffer", "destroy11", "reload11", "cycles11", "shaders11", "budget"])
         self.assertEqual(exam.offered(["d3d11", "d3d12"]), list(exam.PROBES))
 
 
@@ -170,7 +182,7 @@ class BaselineTest(unittest.TestCase):
     def test_32_bits_need_their_card_and_their_own_baseline(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(exam, "program", lambda arch: __file__):
             self.assertEqual(self.run_main(tmp, "passes", "--arch", "i386")[::2], (2, False), "la ficha no los nombra")
-            with mock.patch.object(exam, "load", lambda text: load(text)._replace(arch=["x86_64", "i386"])):
+            with mock.patch.object(exam, "read", lambda path: read(path)._replace(arch=["x86_64", "i386"])):
                 code, (x86,), _ = self.run_main(tmp, "passes", "--arch", "i386")
                 self.assertEqual(code, 0)
                 self.assertEqual(self.run_main(tmp, "passes", "--arch", "i386", "--baseline", x86)[0], 0)
@@ -180,6 +192,22 @@ class BaselineTest(unittest.TestCase):
             with open(x86, "w") as f:
                 json.dump(old, f)
             self.assertEqual(self.run_main(tmp, "passes", "--baseline", x86)[0], 0, "sin ese dato, es de 64 bits")
+
+    def test_a_failure_of_memgov_is_not_a_fault_of_the_layer(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stderr(io.StringIO()):
+            with mock.patch.object(exam, "table", side_effect=RuntimeError("x")):
+                self.assertEqual(self.run_main(tmp, "passes")[0], exam.CRASHED)
+            os.mkdir(tmp + "/closed", 0o555)
+            self.assertEqual(self.run_main(tmp, "passes", "--out", tmp + "/closed")[::2], (2, False), "se sabe antes de medir")
+
+    def test_a_full_disk_costs_one_repetition_and_not_the_exam(self):
+        done = {"done": {"v": 1, "probe": "budget", "step": "done", "wine": "11.0"},
+                "budget": {"hr": 0, "budget_mb": 8, "other_mb": 0, "cookie": 1, "told_at_once": 0, "notice_hr": 0, "other_hr": 0}}
+        with mock.patch.object(exam, "run_once", side_effect=[(done, None), OSError(28, "No space left on device"), (done, None)]), \
+                mock.patch.object(exam, "AT_ONCE", 1):
+            got = exam.exam(None, "/", "", ["budget"], 3, 64, 1, 5, threading.Event(), 16384)["budget"]
+        self.assertEqual([r["verdict"] for r in got["runs"]], ["passes", "inconclusive", "passes"])
+        self.assertIn("No space left", got["runs"][1]["reason"])
 
     def test_wine_reported(self):
         def probes(*versions):

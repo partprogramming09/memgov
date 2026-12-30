@@ -10,13 +10,23 @@ from unittest import mock
 
 from memgov import observe
 from memgov.judge import Sample
-from memgov.observe import curve, end_launcher, graphics, save
+from memgov.observe import curve, end_launcher, graphics, save, silent_end
 
 
 class CurveTest(unittest.TestCase):
     def test_one_value_per_period(self):
         samples = [Sample(t * 1000.0, 0, 0, 1, t) for t in range(0, 26)]
         self.assertEqual(curve(samples), [0, 10, 20])
+
+
+class SilentEndTest(unittest.TestCase):
+    def test_seconds_open_after_the_last_picture(self):
+        open_until = lambda end: [Sample(t * 1000.0, 0, 0, 1, 500 if t <= end else 0) for t in range(61)]
+        for name, last_ms, samples, want in (("frozen", 10_000, open_until(60), 50), ("closed at once", 10_000, open_until(10), 0),
+                                             ("the last picture is newer", 60_020, open_until(60), 0), ("memory not read", 10_000, open_until(-1), None)):
+            with self.subTest(name):
+                self.assertEqual(silent_end([0.0, last_ms], samples), want)
+        self.assertIsNone(silent_end([], open_until(60)))
 
 
 class SaveTest(unittest.TestCase):
@@ -95,6 +105,15 @@ class ArchTest(unittest.TestCase):
                 f.write(content)
                 f.flush()
                 self.assertEqual(observe.is_32bit(f.name), want)
+
+
+class WrapperTest(unittest.TestCase):
+    def test_each_program_gets_the_dll_it_can_load(self):
+        for content, want in ((program(), "dxgi32.dll"), (program(0x8664), "dxgi.dll"), (program(0xAA64), "dxgiarm64.dll"), (b"MZ", "dxgi.dll"), (b"", "dxgi.dll")):
+            with self.subTest(want), tempfile.NamedTemporaryFile() as f:
+                f.write(content)
+                f.flush()
+                self.assertEqual(os.path.basename(observe.wrapper_for(f.name)), want)
 
 
 class EndLauncherTest(unittest.TestCase):

@@ -5,12 +5,13 @@ para la medición y limpia: así no depende de que nadie se acuerde de avisar.
 """
 import os
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+
+from .observe import on_stop
 
 BOOT_S = 120
 # observe y exam cierran el juego y escriben el informe antes de salir
@@ -82,8 +83,7 @@ def main(argv):
             stop.set()
 
     threading.Thread(target=watch, daemon=True).start()
-    for s in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(s, lambda *_: stop.set())
+    on_stop(lambda *_: stop.set())
     root, prefix, *command = argv
     return run(root, prefix, command, stop)
 

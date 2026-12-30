@@ -22,6 +22,8 @@ Add this to the MCP settings of your agent, with the folder where you unzipped m
 }
 ```
 
+If the agent says that memgov did not start, its `python3` may be the old one of Apple: write the full path of a Python 3.12 or newer in `command`, such as `/opt/homebrew/bin/python3`.
+
 The agent starts it and closes it. If you installed memgov, `"command": "memgov", "args": ["mcp"]` is enough.
 
 The layer must have `bin/wine` and `bin/wineserver` in its folder, because each measurement creates its own Wine prefix. For any other layer, use the [command line](use-in-your-project.md).
@@ -34,7 +36,7 @@ Then ask in your own words, and say where the layer is installed: *"Is this Mac 
 |---|---|---|
 | `layers` | lists the cards memgov brings | nothing |
 | `doctor` | says whether the Mac is ready, and what is missing | about 20 s |
-| `exam` | examines a layer without a game; with `baseline`, only whether it got worse | about 6 minutes, or less than one with a single probe |
+| `exam` | examines a layer without a game; with `baseline`, only whether it got worse | about 12 minutes, or one or two with a single probe |
 | `observe` | opens a game and measures it while you play | what you say |
 | `job` | says how a measurement is going, gives its result or cancels it | up to 50 s |
 | `release`, `compare` | read reports of `observe` | nothing |

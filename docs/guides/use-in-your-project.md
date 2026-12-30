@@ -52,6 +52,7 @@ memgov exam --target my-layer.json --root /path/to/build --baseline baseline.jso
 | 1 | something breaks a promise | something got worse |
 | 2 | wrong option | wrong option, or the baseline is not comparable |
 | 3 | something is inconclusive | something could not be compared; repeat it |
+| 4 | memgov itself failed: it says nothing about the layer | the same |
 
 From worst to best: breaks a promise, not implemented, legal but keeps the memory, passes.
 
@@ -67,6 +68,7 @@ Good to know:
 - **Keep the card true.** Wine is asked its own version, so another Wine is refused even if the card was not updated. The version of the graphics part is only what the card says: update it with each build.
 - **Continuous integration** needs a Mac of your own with the layer. Virtual machines of hosted services have not been tested.
 - **32 bits is another path.** Older games run through the 32-bit part of the layer. If your card lists `i386` in `arch`, `--arch i386` examines that part, with a baseline of its own.
+- **ARM64 is another one.** If your Wine runs ARM64 programs of Windows, list `aarch64` in `arch` and use `--arch aarch64`. `observe` picks the right `dxgi.dll` by itself; an ARM64EC game uses the `x86_64` one.
 - For a quick look while you work: `--probe destroy11 --runs 1`. Decide with 5 runs, the default.
 - Do not run other heavy programs meanwhile. If the Mac runs short of memory, the result is inconclusive.
 
@@ -79,7 +81,13 @@ Good to know:
 | `destroy11`, `destroy12` | `improvable` | blocks kept for reuse with no limit or no expiry |
 | `reload11`, `reload12` | `improvable` | memory is released on a timer, or too late: when a game changes level, the old one is still there while the new one loads |
 | `evict12` | `improvable` | `Evict` answers well and frees nothing |
-| `budget` | `improvable` | the layer announces more memory than the Mac has |
+| `cycles11`, `cycles12` | `improvable` | something small stays each time: a query, a view, a list, a fence. At a few KB each, a long session adds up |
+| `shaders11`, `shaders12` | `improvable` | each different shader leaves something behind after the game lets it go. A cache by content is legal and useful, but look whether it keeps more than it needs, such as the parsed shader beside the compiled one. Same shaders again should add nothing |
+| `samplers12` | `breaks` | Direct3D 12 allows [2048 samplers in a heap](https://learn.microsoft.com/windows/win32/direct3d12/hardware-support). Metal on an M1 or M2 tells apart 1024 per process, and past that it samples wrong without an error. Sharing the equal ones helps; so does a warning in your log |
+| `timestamps12` | `improvable` | one Metal counter heap per query heap: a process has few. Sharing them avoids an "out of memory" that is not about memory |
+| `timestamps12` | `breaks` | a GPU time came back as 0: direct queues [always support timestamps](https://learn.microsoft.com/windows/win32/direct3d12/timing) |
+| `budget` | `improvable` | the layer announces more memory than the Mac has, alone or adding its own and the shared: on a Mac both are the same RAM |
+| `mem_reset` | `improvable`, "once written again" | the memory came back, but macOS no longer counts it when the game writes again, so reports fall short |
 | `mem_reset` | any | Wine answers this one, not the graphics part |
 
 For the first case: a layer that never discards offered content only has to say so:
@@ -117,7 +125,7 @@ memgov release --from-s 60 results/<report>.json
 | `barely releases` | the game destroyed less than 10 % of what it holds: releasing faster in the layer would not help it |
 | `releases` | it destroyed 10 % or more: the layer has something to give back |
 
-The 10 % is provisional. If Steam opens the game, use `--launch '<command>'` instead of `--root`.
+The 10 % is provisional. If Steam opens the game, use `--launch '<command>'` instead of `--root`. The command may stay open while you play; memgov closes the game at the end, not the command.
 
 If memgov is killed while it measures, its `dxgi.dll` stays next to the game. `memgov doctor --game game.exe` finds it and says what to delete.
 
@@ -129,12 +137,38 @@ To see whether a game adapts to a smaller Mac, measure it twice, the second time
 
 | Program | Known result in `memgov observe` |
 |---|---|
-| `known_frames.exe d3d11`, `known_frames32.exe d3d11` | 600 frames |
-| `known_memory.exe d3d11`, `known_memory32.exe d3d11` | created 193 MB, destroyed 144 MB (with `d3d12`, a layer may ask for a little more) |
+| `known_frames.exe d3d11`, `known_frames32.exe d3d11`, `known_framesarm64.exe d3d11` | 600 frames |
+| `known_memory.exe d3d11`, `known_memory32.exe d3d11`, `known_memoryarm64.exe d3d11` | created 193 MB, destroyed 144 MB (with `d3d12`, a layer may ask for a little more) |
 | `practice_game.exe d3d11 keep 60` | `release --from-s 15` says `barely releases` |
 | `practice_game.exe d3d11 stream 60` | `release --from-s 15` says `releases` |
 
-To check the exam itself, `python3 probes/check_exam.py --target <card> --root <installation>` runs it with 28 planted cases: layers that lie, change one pixel, never release or refuse, which must be noticed, and odd but healthy ones, which must not be blamed. It takes about 4 minutes and ends with `28 of 28 as expected`; a layer without DirectX 12 has fewer.
+To check the exam itself, `python3 probes/check_exam.py --target <card> --root <installation>` runs it with 50 planted cases: layers that lie, change one pixel, never release or refuse, which must be noticed, and odd but healthy ones, which must not be blamed. It takes about 8 minutes and ends with `50 of 50 as expected`; a layer without DirectX 12 has fewer.
+
+### See a limit with your own eyes
+
+`gallery.exe` draws what the exam counts, one tile per thing asked for at once: whole and light, right; small and orange, wrong without an error; grey, refused by the layer. An orange frame means no answer, with a light centre if the content was still there; a light frame, lost and told, which is legal. It is for looking, not for judging: it gives no verdict.
+
+| Example | Tiles | What a limit looks like |
+|---|---|---|
+| `gallery.exe samplers` | 2048 samplers | on an M1 or M2, the lower half turns orange: Metal tells apart 1024 |
+| `gallery.exe times` | 40 query heaps for GPU times | the last ones are grey; a layer may even lose the graphics right after |
+| `gallery.exe lent` | 16 textures lent and asked back | orange frames: the layer returned without saying whether they survived |
+
+Add seconds to close it by itself, and a file to keep the picture: `gallery.exe samplers 10 picture.bmp`.
+
+Memory can only be read from outside a program, so three more examples start from Python. It runs a probe of the exam and a second window draws each reading:
+
+```sh
+WINEPREFIX=/path/to/a/prefix python3 probes/gallery.py levels --target <card> --root <installation>
+```
+
+| Example | Bars | What a fault looks like |
+|---|---|---|
+| `levels` | memory while the level changes four times | orange above the line: the old level is still there when the new one arrives |
+| `shaders` | one per lap of different shaders | each one taller than the last |
+| `leaks` | one per lap of small textures, buffers, queries and lists | the same |
+
+The grey line is what one level takes, or what the first lap left. `--dx 11` tries DirectX 11, and `--seconds` and `--picture` do the same as above. The title has the top of the scale and the verdict of that one run.
 
 ## What memgov cannot tell you
 

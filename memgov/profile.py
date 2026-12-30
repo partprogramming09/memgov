@@ -1,7 +1,7 @@
 """Ficha de una capa: qué es y cómo se lanza."""
 import json
 import re
-from typing import Dict, List, NamedTuple
+from typing import NamedTuple
 
 from .text import t
 
@@ -14,11 +14,11 @@ class Profile(NamedTuple):
     id: str
     graphics_version: str
     wine_version: str
-    launch: List[str]
-    api: List[str]
-    arch: List[str]
+    launch: list[str]
+    api: list[str]
+    arch: list[str]
     wrapper: str
-    env: Dict[str, str] = {}
+    env: dict[str, str] = {}
 
     def command(self, root, exe):
         return [a.replace("{root}", root) if "{root}" in a else a.replace("{exe}", exe) for a in self.launch]
@@ -38,7 +38,7 @@ CHECKS = {
     "wine_version": lambda v: isinstance(v, str) and v,
     "launch": _strings,
     "api": lambda v: _strings(v, {"d3d11", "d3d12"}),
-    "arch": lambda v: _strings(v, {"x86_64", "i386"}),
+    "arch": lambda v: _strings(v, {"x86_64", "i386", "aarch64"}),
     "wrapper": lambda v: v in ("yes", "no", "untested"),
     "env": lambda v: isinstance(v, dict) and all(isinstance(x, str) for x in v.values()),
 }
@@ -62,3 +62,12 @@ def load(text: str) -> Profile:
     if "{exe}" not in d["launch"]:
         raise ProfileError(t("launch must carry {{exe}} as an argument of its own"))
     return Profile(**d)
+
+
+def read(path) -> Profile:
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except UnicodeDecodeError as e:
+        raise ProfileError(t("the card is not JSON: {why}", why=e))
+    return load(text)

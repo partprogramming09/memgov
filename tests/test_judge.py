@@ -11,13 +11,13 @@ def frames(stalls=(), count=400, step=16.0):
     return out
 
 
-def samples(until_ms, swap=(), disk=None, every=50):
+def samples(until_ms, swap=(), disk=None, every=50, bytes_read=1 << 20):
     """swap y disk: tramos (desde, hasta) en ms en que el Mac lee del swap y el juego lee del disco."""
     disk = swap if disk is None else disk
     out, pages, read = [], 0, 0
     for t in range(-200, int(until_ms) + 400, every):
         pages += 10 * any(a <= t <= b for a, b in swap)
-        read += 4096 * any(a <= t <= b for a, b in disk)
+        read += bytes_read * any(a <= t <= b for a, b in disk)
         out.append(Sample(float(t), read, pages, 1, 500))
     return out
 
@@ -82,6 +82,21 @@ class JudgeTest(unittest.TestCase):
         for name, s, expected in cases:
             with self.subTest(name):
                 self.assertEqual([x.label for x in judge(f, s).stutters], [expected])
+
+    def test_reading_too_little_to_explain_the_stutter_accuses_nobody(self):
+        # medido el 29 dic 2026: en paradas de 150 ms sin relación, el juego leyó de 4 a 36 KB; en las de verdad, 65 MB
+        f = frames({200: 150.0})
+        stall = [(f[199] + 40, f[199] + 80)]
+        for name, read, expected in (("one page", 4096, "inconclusive"), ("36 KB", 36 << 10, "inconclusive"), ("just under 1 KB per ms", 150_000, "inconclusive"),
+                                     ("1 KB per ms", 154_000, "coincides"), ("a real one", 65 << 20, "coincides")):
+            with self.subTest(name):
+                self.assertEqual([x.label for x in judge(f, samples(f[-1], stall, bytes_read=read)).stutters], [expected])
+
+    def test_small_reads_all_the_time_do_not_hide_a_real_one(self):
+        f = frames({200: 150.0})
+        quiet = samples(f[-1], [(-200, 1e9)], bytes_read=4096)
+        late = [s._replace(disk_bytes=s.disk_bytes + (65 << 20)) if s.t_ms > f[199] + 50 else s for s in quiet]
+        self.assertEqual([x.label for x in judge(f, late).stutters], ["coincides"])
 
     def test_too_few_frames_is_inconclusive(self):
         for n, enough in ((0, False), (1, False), (61, False), (62, True)):

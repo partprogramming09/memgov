@@ -1,6 +1,6 @@
 """Lee la traza del wrapper: una línea JSON por mensaje. Ante la duda falla; nunca devuelve un número parcial."""
 import json
-from typing import Dict, List, NamedTuple, Optional, Tuple
+from typing import NamedTuple
 
 from .text import t
 
@@ -14,13 +14,13 @@ class NotMeasured(Exception):
 
 
 class Trace(NamedTuple):
-    frames_ms: List[float]
-    budget_queries: Optional[int]  # None: la capa no dejó contarlas
-    lowered: Optional[int]  # respuestas rebajadas por el simulador; None: sin límite, o la capa no lo dejó aplicar
+    frames_ms: list[float]
+    budget_queries: int | None  # None: la capa no dejó contarlas
+    lowered: int | None  # respuestas rebajadas por el simulador; None: sin límite, o la capa no lo dejó aplicar
     clean_end: bool
-    memory: Optional[Dict[str, int]]  # totales de recursos gráficos al final; None: la capa no dejó contarlos
-    live_peak: Optional[int]  # bytes creados y aún sin destruir, en su punto más alto
-    memory_at: List[Tuple[float, int, int]]  # (segundo, bytes creados, bytes destruidos), cada 10 s o más y al final: separa la carga de la partida
+    memory: dict[str, int] | None  # totales de recursos gráficos al final; None: la capa no dejó contarlos
+    live_peak: int | None  # bytes creados y aún sin destruir, en su punto más alto
+    memory_at: list[tuple[float, int, int]]  # (segundo, bytes creados, bytes destruidos), cada 10 s o más y al final: separa la carga de la partida
 
 
 FIELDS = {

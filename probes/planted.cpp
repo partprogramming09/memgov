@@ -39,6 +39,18 @@ LPVOID Alloc(LPVOID at, SIZE_T bytes, DWORD kind, DWORD protect) {
     VirtualFree(at, bytes, MEM_DECOMMIT);
     return VirtualAlloc(at, bytes, MEM_COMMIT, protect);
   }
+  // Devuelve la memoria, pero lo que se escriba después va a un archivo compartido, que macOS no le cuenta al programa.
+  if (kind == MEM_RESET && Is("reset_uncounted") && bytes >= kPart) {
+    dropped = true;
+    const HANDLE file = CreateFileA((folder + "\\hidden").c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    const HANDLE map = CreateFileMappingA(file, nullptr, PAGE_READWRITE, 0, static_cast<DWORD>(bytes), nullptr);
+    VirtualFree(at, 0, MEM_RELEASE);
+    return MapViewOfFileEx(map, FILE_MAP_ALL_ACCESS, 0, 0, bytes, at);
+  }
+  if (kind == MEM_RESET && Is("reset_unlocks") && bytes == 16 * kPage) {
+    DWORD old;
+    VirtualProtect(at, bytes, PAGE_READWRITE, &old);
+  }
   if (kind == MEM_RESET && Is("reset_neighbours") && bytes == kPage)
     memset(reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(at) & ~uintptr_t{4 * kPage - 1}), 0, 4 * kPage);
   if (kind == MEM_RESET && Is("undo_lies") && bytes >= kPart)
@@ -138,10 +150,102 @@ void Copy(ID3D12GraphicsCommandList *self, const D3D12_TEXTURE_COPY_LOCATION *to
   real_copy(self, to, x, y, z, from, box);
 }
 
+// Memoria que la capa «olvida» en cada creación; con «hoards» es una reserva que se llena en el calentamiento y ahí para.
+void Hoard() {
+  static UINT made;
+  constexpr UINT bytes = 65536;
+  if (Is("grows") || (Is("hoards") && made < 100))
+    Fill(VirtualAlloc(nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE), bytes, 9000 + made);
+  made++;
+}
+
+HRESULT (*real_query)(ID3D11Device *, const D3D11_QUERY_DESC *, ID3D11Query **);
+HRESULT Query(ID3D11Device *self, const D3D11_QUERY_DESC *desc, ID3D11Query **out) {
+  Hoard();
+  return real_query(self, desc, out);
+}
+
+HRESULT (*real_shader)(ID3D11Device *, const void *, SIZE_T, ID3D11ClassLinkage *, ID3D11ComputeShader **);
+HRESULT Compute(ID3D11Device *self, const void *code, SIZE_T size, ID3D11ClassLinkage *link, ID3D11ComputeShader **out) {
+  Hoard();
+  return real_shader(self, code, size, link, out);
+}
+
+HRESULT (*real_pipeline)(ID3D12Device *, const D3D12_COMPUTE_PIPELINE_STATE_DESC *, REFIID, void **);
+HRESULT Pipeline(ID3D12Device *self, const D3D12_COMPUTE_PIPELINE_STATE_DESC *desc, REFIID id, void **out) {
+  Hoard();
+  return real_pipeline(self, desc, id, out);
+}
+
+HRESULT (*real_fence)(ID3D12Device *, UINT64, D3D12_FENCE_FLAGS, REFIID, void **);
+HRESULT NewFence(ID3D12Device *self, UINT64 value, D3D12_FENCE_FLAGS flags, REFIID id, void **out) {
+  Hoard();
+  return real_fence(self, value, flags, id, out);
+}
+
+// Pasado el tope, los nuevos salen iguales al primero y nadie avisa: es lo que hace Metal en un M1 o M2.
+void (*real_sampler)(ID3D12Device *, const D3D12_SAMPLER_DESC *, D3D12_CPU_DESCRIPTOR_HANDLE);
+void Sampler(ID3D12Device *self, const D3D12_SAMPLER_DESC *desc, D3D12_CPU_DESCRIPTOR_HANDLE at) {
+  static UINT made;
+  D3D12_SAMPLER_DESC ours = *desc;
+  const UINT few = sampler_count / 8;
+  if (Is("samplers_all_wrong") || (Is("samplers_run_out") && made >= few + sampler_count / 2) || (Is("samplers_one_wrong") && made == few + sampler_count - 1))
+    ours = SamplerAt(Is("samplers_one_wrong") ? sampler_count - 10 : 0);
+  // la gráfica guarda el nivel en pasos de 1/64: perder uno es redondear, no equivocarse
+  if (Is("samplers_rounded") && ours.MinLOD > 0)
+    ours.MinLOD -= 1 / 64.f;
+  made++;
+  real_sampler(self, &ours, at);
+}
+
+bool no_memory;
+HRESULT (*real_descriptors)(ID3D12Device *, const D3D12_DESCRIPTOR_HEAP_DESC *, REFIID, void **);
+HRESULT Descriptors(ID3D12Device *self, const D3D12_DESCRIPTOR_HEAP_DESC *desc, REFIID id, void **out) {
+  if ((Is("samplers_refused") || Is("samplers_no_memory")) && desc->Type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER && desc->NumDescriptors == sampler_count) {
+    no_memory = Is("samplers_no_memory");
+    return E_OUTOFMEMORY;
+  }
+  return real_descriptors(self, desc, id, out);
+}
+
+UINT heaps_made;
+HRESULT (*real_heap)(ID3D12Device *, const D3D12_QUERY_HEAP_DESC *, REFIID, void **);
+HRESULT QueryHeap(ID3D12Device *self, const D3D12_QUERY_HEAP_DESC *desc, REFIID id, void **out) {
+  if (Is("heaps_absent"))
+    return E_NOTIMPL;
+  if ((Is("heaps_run_out") || Is("heaps_no_memory")) && heaps_made == heap_count / 2) {
+    no_memory = Is("heaps_no_memory");
+    return E_OUTOFMEMORY;
+  }
+  heaps_made++;
+  return real_heap(self, desc, id, out);
+}
+
+HRESULT (*real_spare)(ID3D12Device *, const D3D12_HEAP_PROPERTIES *, D3D12_HEAP_FLAGS, const D3D12_RESOURCE_DESC *, D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE *, REFIID, void **);
+HRESULT Spare(ID3D12Device *self, const D3D12_HEAP_PROPERTIES *heap, D3D12_HEAP_FLAGS flags, const D3D12_RESOURCE_DESC *desc, D3D12_RESOURCE_STATES state,
+              const D3D12_CLEAR_VALUE *clear, REFIID id, void **out) {
+  return no_memory ? E_OUTOFMEMORY : real_spare(self, heap, flags, desc, state, clear, id, out);
+}
+
+void (*real_resolve)(ID3D12GraphicsCommandList *, ID3D12QueryHeap *, D3D12_QUERY_TYPE, UINT, UINT, ID3D12Resource *, UINT64);
+void Resolve(ID3D12GraphicsCommandList *self, ID3D12QueryHeap *heap, D3D12_QUERY_TYPE type, UINT first, UINT n, ID3D12Resource *to, UINT64 at) {
+  static ID3D12QueryHeap *one;
+  if (!one)
+    one = heap;
+  // el último de todos se queda sin escribir; o todos enseñan la hora del primero, que es raro pero no es un cero
+  if (Is("heaps_blank") && at == (heap_count * 2 - 1) * 8)
+    return;
+  if (Is("heaps_same_time"))
+    heap = one, first = 0;
+  real_resolve(self, heap, type, first, n, to, at);
+}
+
+// Más de la mitad de la RAM en cada grupo: por separado caben y juntos no.
+uint64_t twice_mb;
 HRESULT (*real_info)(IDXGIAdapter3 *, UINT, DXGI_MEMORY_SEGMENT_GROUP, DXGI_QUERY_VIDEO_MEMORY_INFO *);
 HRESULT Info(IDXGIAdapter3 *self, UINT node, DXGI_MEMORY_SEGMENT_GROUP group, DXGI_QUERY_VIDEO_MEMORY_INFO *info) {
   const HRESULT hr = real_info(self, node, group, info);
-  info->Budget = Is("budget_zero") ? 0 : 1ull << 40;
+  info->Budget = Is("budget_zero") ? 0 : Is("budget_too_much") ? 1ull << 40 : Is("budget_twice") ? twice_mb << 20 : info->Budget;
   return hr;
 }
 
@@ -149,7 +253,12 @@ void Install(const std::string &name) {
   static Eleven *eleven;
   static Twelve *twelve;
   const bool leaks = Is("leaks") || Is("late");
-  if (name.starts_with("offer")) {
+  if (name == "cycles11" || name == "shaders11") {
+    eleven = new Eleven;
+    Replace(eleven->device.Get(), &ID3D11Device::CreateQuery, reinterpret_cast<void *>(Query), real_query);
+    if (name == "shaders11")
+      Replace(eleven->device.Get(), &ID3D11Device::CreateComputeShader, reinterpret_cast<void *>(Compute), real_shader);
+  } else if (name.starts_with("offer")) {
     eleven = new Eleven;
     ComPtr<IDXGIDevice2> dxgi;
     TRY("IDXGIDevice2", eleven->device.As(&dxgi));
@@ -161,6 +270,22 @@ void Install(const std::string &name) {
     Replace(eleven->context.Get(), &ID3D11DeviceContext::ClearRenderTargetView, reinterpret_cast<void *>(Clear), real_clear);
   } else if (name.ends_with("12")) {
     twelve = new Twelve;
+    // menos que el tope de cualquier Mac: así el caso sano sale sano aunque la capa de debajo se quede corta
+    sampler_count = 512, heap_count = 12;
+    if (Is("samplers_no_memory") || Is("heaps_no_memory"))
+      Replace(twelve->device.Get(), &ID3D12Device::CreateCommittedResource, reinterpret_cast<void *>(Spare), real_spare);
+    if (name == "cycles12")
+      Replace(twelve->device.Get(), &ID3D12Device::CreateFence, reinterpret_cast<void *>(NewFence), real_fence);
+    if (name == "shaders12")
+      Replace(twelve->device.Get(), &ID3D12Device::CreateComputePipelineState, reinterpret_cast<void *>(Pipeline), real_pipeline);
+    if (name == "samplers12") {
+      Replace(twelve->device.Get(), &ID3D12Device::CreateDescriptorHeap, reinterpret_cast<void *>(Descriptors), real_descriptors);
+      Replace(twelve->device.Get(), &ID3D12Device::CreateSampler, reinterpret_cast<void *>(Sampler), real_sampler);
+    }
+    if (name == "timestamps12") {
+      Replace(twelve->device.Get(), &ID3D12Device::CreateQueryHeap, reinterpret_cast<void *>(QueryHeap), real_heap);
+      Replace(twelve->list.Get(), &ID3D12GraphicsCommandList::ResolveQueryData, reinterpret_cast<void *>(Resolve), real_resolve);
+    }
     if (leaks)
       Replace(twelve->device.Get(), &ID3D12Device::CreateCommittedResource, reinterpret_cast<void *>(Committed), real_committed);
     if (Is("evict_absent"))
@@ -170,6 +295,10 @@ void Install(const std::string &name) {
       Replace(twelve->list.Get(), &ID3D12GraphicsCommandList::CopyTextureRegion, reinterpret_cast<void *>(Copy), real_copy);
     }
   } else if (name == "budget") {
+    MEMORYSTATUSEX all{};
+    all.dwLength = sizeof all;
+    GlobalMemoryStatusEx(&all);
+    twice_mb = (all.ullTotalPhys >> 20) * 3 / 4;
     static ComPtr<IDXGIFactory1> factory;
     static ComPtr<IDXGIAdapter1> adapter;
     static ComPtr<IDXGIAdapter3> three;

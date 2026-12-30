@@ -27,6 +27,8 @@ if mode == "alone":
 
 def send(step, wait=True, **fields):
     global turn
+    if mode == "slow":
+        time.sleep(0.8)
     with open(f"{folder}/out.jsonl", "a") as f:
         f.write("basura\n" if mode == "garbage" and step == "filled" else json.dumps({"v": 1, "probe": probe, "step": step, **fields}) + "\n")
     turn += wait

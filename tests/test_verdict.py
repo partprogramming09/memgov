@@ -29,7 +29,7 @@ class JudgeTest(unittest.TestCase):
             ("evict12", steps(hr=E_NOTIMPL, back=False), V.ABSENT, "0x80004001"),
             ("evict12", steps(back=False), V.UNKNOWN, "restored"),
             ("offer_buffer", steps(filled=12, after=12), V.UNKNOWN, "cannot be seen"),
-            ("mem_reset", steps(damaged=1), V.BROKEN, "had to keep"),
+            ("mem_reset", {**steps(damaged=1), "rewritten": {"mb": [266], "unlocked": 0}}, V.BROKEN, "had to keep"),
             # sin memoria o sin gráfica: le pasa al Mac, no es culpa de la capa
             ("offer_texture", steps(hr=0x8007000E, back=False), V.UNKNOWN, "0x8007000e"),
             ("offer_texture", steps(restore_hr=0x887A0005), V.UNKNOWN, "0x887a0005"),
@@ -86,13 +86,89 @@ class JudgeTest(unittest.TestCase):
     def test_layer_without_that_direct3d(self):
         self.assertEqual(V.judge("evict12", 256, {"error": {"what": "D3D12CreateDevice", "hr": 0x887A0004}}, 16384)[0], V.ABSENT)
 
+    def test_what_keeps_growing_and_what_stops(self):
+        for mb, verdict, why in (([50, 50, 50, 50], V.OK, "less than 10 KB"), ([50, 90, 90, 91], V.OK, "stops growing"),
+                                 # llena una reserva con tope y para: sano
+                                 ([50, 90, 110, 110], V.OK, "stops growing"), ([50, 90, 110, 113], V.OK, "stops growing"),
+                                 # un solo salto al final puede ser una fuga o una reserva que se amplió
+                                 ([50, 50, 50, 80], V.UNKNOWN, "only grew at the end"), ([50, 50, 53, 57], V.UNKNOWN, "only grew at the end"), ([47, 55, 58, 70], V.BETTER, "19 KB"),
+                                 ([50, 60, 70, 80], V.BETTER, "25 KB"), ([50, 54, 58, 62], V.BETTER, "10 KB"), ([50, 53, 56, 59], V.OK, "less than 10 KB"),
+                                 ([50, 60, 70, None], V.UNKNOWN, "could not be read")):
+            for probe in ("cycles11", "cycles12", "shaders11", "shaders12"):
+                with self.subTest(probe=probe, mb=mb):
+                    s = {k: {"mb": [m], "count": 400} for k, m in zip(V.LAPS, mb)}
+                    got = V.judge(probe, 256, {**s, "done": {}}, 16384)
+                    self.assertEqual(got[0], verdict)
+                    self.assertIn(why, got[1])
+        restless = {k: {"mb": [50], "count": 400} for k in V.LAPS}
+        restless["lap2"]["restless"] = True
+        self.assertEqual(V.judge("cycles12", 256, {**restless, "done": {}}, 16384)[0], V.UNKNOWN)
+        del restless["lap3"]
+        self.assertEqual(V.judge("cycles12", 256, {**restless, "done": {}}, 16384)[0], V.UNKNOWN)
+
+    def test_memory_written_again_counts_again(self):
+        for again, after, verdict, why in ((266, 10, V.OK, "gave the memory back"), (241, 10, V.OK, "gave"), (12, 10, V.BETTER, "written again"),
+                                           (266, 266, V.BETTER, "gives nothing back"), (None, 10, V.UNKNOWN, "could not be read")):
+            with self.subTest(again=again, after=after):
+                got = V.judge("mem_reset", 256, {**steps(after=after), "rewritten": {"mb": [again], "unlocked": 0}}, 16384)
+                self.assertEqual(got[0], verdict)
+                self.assertIn(why, got[1])
+        for change, verdict in (({"restless": True}, V.UNKNOWN), ({"unlocked": 1}, V.BROKEN)):
+            with self.subTest(change):
+                s = {**steps(after=10), "rewritten": {"mb": [12], "unlocked": 0, **change}}
+                self.assertEqual(V.judge("mem_reset", 256, s, 16384)[0], verdict)
+        self.assertEqual(V.judge("mem_reset", 256, steps(), 16384)[0], V.UNKNOWN)
+
+    def test_a_shader_compiler_is_not_the_layer(self):
+        for what in ("D3DCompile", "d3dcompiler_47"):
+            with self.subTest(what):
+                self.assertEqual(V.judge("samplers12", 256, {"error": {"what": what, "hr": E_NOTIMPL}}, 16384)[0], V.UNKNOWN)
+
     def test_budget(self):
         for change, verdict in (({}, V.OK), ({"budget_mb": 0}, V.BROKEN), ({"hr": E_INVALIDARG}, V.BROKEN), ({"hr": E_NOTIMPL}, V.ABSENT),
-                                ({"budget_mb": 16384}, V.OK), ({"budget_mb": 24248}, V.BETTER), ({"notice_hr": E_NOTIMPL}, V.ABSENT),
+                                ({"budget_mb": 16384}, V.OK), ({"budget_mb": 24248}, V.BETTER),
+                                # en un Mac es la misma RAM: contarla dos veces promete memoria que no hay
+                                ({"budget_mb": 12124, "other_mb": 12124}, V.BETTER), ({"budget_mb": 6062, "other_mb": 6062}, V.OK), ({"budget_mb": 8192, "other_mb": 8192}, V.OK),
+                                ({"cookie": 0, "told_at_once": 0}, V.OK), ({"notice_hr": E_NOTIMPL}, V.ABSENT),
                                 ({"budget_mb": 24248, "notice_hr": E_INVALIDARG}, V.BROKEN), ({"notice_hr": 168}, V.OK)):
             with self.subTest(change):
-                s = {"budget": {"hr": 0, "budget_mb": 8000, "notice_hr": 0, **change}, "done": {}}
+                s = {"budget": {"hr": 0, "budget_mb": 8000, "other_mb": 0, "cookie": 1, "told_at_once": 1, "notice_hr": 0, "other_hr": 0, **change}, "done": {}}
                 self.assertEqual(V.judge("budget", 256, s, 16384)[0], verdict)
+
+    def test_samplers(self):
+        for change, verdict, why in (({}, V.OK, "2048"), ({"wrong": 1}, V.BROKEN, "1 of 2048"), ({"wrong": 1024}, V.BROKEN, "1024 of 2048"),
+                                     # si ya falla con pocos, no es que se le acaben: la prueba no sabe qué pasa
+                                     ({"few_wrong": 1, "wrong": 1024}, V.UNKNOWN, "even with few"), ({"few_wrong": 1}, V.UNKNOWN, "even with few"),
+                                     ({"hr": E_INVALIDARG}, V.BROKEN, "refuses"), ({"hr": E_NOTIMPL, "made": 0}, V.ABSENT, "0x80004001"),
+                                     # si admite 256 sí tiene samplers: negarse a 2048 no es «no lo tengo»
+                                     ({"hr": E_NOTIMPL, "made": 256}, V.BROKEN, "refuses"), ({"hr": 0x8007000E, "spare_hr": 0x8007000E}, V.UNKNOWN, "0x8007000e"),
+                                     # «sin memoria» habiendo 64 MB libres: es otro tope, y Microsoft promete 2048
+                                     ({"hr": 0x8007000E}, V.BROKEN, "refuses"), ({"hr": 0x887A0005}, V.UNKNOWN, "0x887a0005")):
+            with self.subTest(change):
+                s = {"samplers": {"hr": 0, "spare_hr": 0, "made": 2048, "count": 2048, "few_wrong": 0, "wrong": 0, **change}, "done": {}}
+                got = V.judge("samplers12", 256, s, 16384)
+                self.assertEqual(got[0], verdict)
+                self.assertIn(why, got[1])
+
+    def test_timestamps(self):
+        out = {"hr": 0x8007000E, "made": 16}
+        for change, verdict, why in (({}, V.OK, "40"), (out, V.BETTER, "16 of 40"), ({**out, "spare_hr": 0x8007000E}, V.UNKNOWN, "0x8007000e"),
+                                     ({"hr": E_INVALIDARG, "made": 16}, V.BETTER, "16 of 40"), ({"hr": 0x887A0005, "made": 16}, V.UNKNOWN, "0x887a0005"),
+                                     ({"hr": E_NOTIMPL, "made": 0}, V.ABSENT, "0x80004001"), ({"hr": E_INVALIDARG, "made": 0}, V.BROKEN, "refuses"),
+                                     # ni el primero, y caben 64 MB: el «sin memoria» es falso
+                                     ({"hr": 0x8007000E, "made": 0}, V.BROKEN, "refuses"), ({"hr": 0x8007000E, "made": 0, "spare_hr": 0x8007000E}, V.UNKNOWN, "0x8007000e"),
+                                     ({**out, "spare_hr": 0x8007000E, "blank": 1}, V.UNKNOWN, "0x8007000e"), ({"hr": E_INVALIDARG, "made": 16, "spare_hr": 0x8007000E}, V.UNKNOWN, "0x80070057"),
+                                     ({"blank": 3}, V.BROKEN, "3 of 40"), ({**out, "blank": 1}, V.BROKEN, "1 of 16")):
+            with self.subTest(change):
+                s = {"heaps": {"hr": 0, "count": 40, "made": 40, "spare_hr": 0, "blank": 0, **change}, "done": {}}
+                got = V.judge("timestamps12", 256, s, 16384)
+                self.assertEqual(got[0], verdict)
+                self.assertIn(why, got[1])
+
+    def test_one_step_probes_need_their_step(self):
+        for probe in ("budget", "samplers12", "timestamps12"):
+            with self.subTest(probe):
+                self.assertEqual(V.judge(probe, 256, {"done": {}}, 16384)[0], V.UNKNOWN)
 
     def test_repeats_must_agree(self):
         self.assertEqual(V.together([(V.OK, "a")] * 5)[0], V.OK)
@@ -106,7 +182,7 @@ class JudgeTest(unittest.TestCase):
 
 class MessageTest(unittest.TestCase):
     def test_contract(self):
-        good = {"v": 1, "probe": "budget", "step": "budget", "hr": 0, "budget_mb": 1, "notice_hr": 0}
+        good = {"v": 1, "probe": "budget", "step": "budget", "hr": 0, "budget_mb": 1, "other_mb": 0, "cookie": 0, "told_at_once": 0, "notice_hr": 0, "other_hr": 0}
         self.assertEqual(V.check(good, "budget"), "budget")
         for bad in ([], {}, {**good, "v": 2}, {**good, "probe": "evict12"}, {**good, "step": "x"}, {**good, "step": []}, {**good, "hr": -1},
                     {**good, "hr": True}, {**good, "extra": 1}, {k: v for k, v in good.items() if k != "hr"}):
@@ -147,6 +223,13 @@ class DiffTest(unittest.TestCase):
         for change in ({"interrupted": True}, {"runs": 2}, {"mac": {**self.A["mac"], "battery": True}}):
             with self.subTest(change):
                 self.assertEqual(len(V.diff(self.A, {**self.A, **change})[1]), 1)
+
+    def test_a_limit_set_by_hand_is_told_only_if_both_reports_know_it(self):
+        for before, after, notes in ((None, 0, 0), (0, 0, 0), (0, 12288, 1), (None, None, 0)):
+            with self.subTest(before=before, after=after):
+                a, b = ({**self.A, "mac": {**self.A["mac"], "gpu_limit_mb": mb}} for mb in (before, after))
+                self.assertEqual(len(V.diff(a, b)[1]), notes)
+        self.assertEqual(V.diff(self.A, {**self.A, "mac": {**self.A["mac"], "gpu_limit_mb": 0}})[1], [])
 
     def test_refuses(self):
         for b in ({}, [], {**self.A, "v": 1}, {**self.A, "wine_version": "z"}, {**self.A, "wine_reported": "12.0"}, {**self.A, "size_mb": 64}, {**self.A, "memgov": "9"},
