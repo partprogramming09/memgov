@@ -101,6 +101,9 @@ def wrote(pids):
 
 def forget(name, caches=None):
     """Borra lo que la capa guardó en el disco para ese programa: el nombre es único, así que nadie volverá a usarlo."""
+    if not caches and sys.platform != "darwin":
+        # esa carpeta solo existe en un Mac; fuera, solo los tests llegan aquí
+        return
     # 65538 es _CS_DARWIN_USER_CACHE_DIR, que Python no conoce por su nombre
     for folder in glob.glob(os.path.join(glob.escape(caches or os.confstr(65538)), "*", glob.escape(name))):
         shutil.rmtree(folder, ignore_errors=True)
