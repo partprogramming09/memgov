@@ -203,7 +203,7 @@ def run_once(profile, root, exam, probe, size_mb, seed, timeout, stop, read_at=R
                 steps[step] = message
                 if step in ("done", "error"):
                     return steps, None
-                if step in ("empty", "filled", "released", "rewritten", *LAPS):
+                if step in ("empty", "plain", "filled", "released", "rewritten", *LAPS):
                     found, destroys = pids(), probe in LETS_GO
                     if step == "released":
                         message["mb"], message["at_s"] = follow(read, stop.wait, read_at, enough(probe, size_mb, steps) if destroys else None)
@@ -259,6 +259,43 @@ def memory_pressure(enabled, ram_mb, cap_mb=2048):
         balloon.clear()
 
 
+@contextlib.contextmanager
+def track_pressure(enabled, initial, read_pressure=None, interval=0.5):
+    """Observa el nivel real de presión de memoria de macOS mientras dura una corrida con --under-pressure."""
+    state = {"before": initial, "peak": initial}
+    if not enabled:
+        yield state
+        return
+    reader = read_pressure or macos.pressure
+
+    def read_level(fallback):
+        try:
+            return reader()
+        except macos.Unreadable:
+            return fallback
+
+    state["before"] = read_level(initial)
+    state["peak"] = max(state["peak"], state["before"])
+    stop_poll = threading.Event()
+
+    def poll():
+        while not stop_poll.wait(interval):
+            level = read_level(state["peak"])
+            if level > state["peak"]:
+                state["peak"] = level
+
+    worker = threading.Thread(target=poll, daemon=True)
+    worker.start()
+    try:
+        yield state
+    finally:
+        stop_poll.set()
+        worker.join(timeout=1.0)
+        level = read_level(state["peak"])
+        if level > state["peak"]:
+            state["peak"] = level
+
+
 def exam(profile, root, exe, probes, runs, size_mb, seed, timeout, stop, ram_mb, say=lambda *_: None, stop_early=False, hub=None):
     """→ {prueba: veredicto, motivo, quién responde y cada repetición}"""
     seen_lock, seen_votes = threading.Lock(), {p: set() for p in probes}
@@ -308,6 +345,12 @@ def table(r):
     lines = [f"{r['layer']} · " + {"i386": "32 bits · ", "aarch64": "ARM64 · "}.get(r["arch"], "") + f"{r['graphics_version']} · Wine: {r['wine_version']}"
              + (" (" + tr("it answers {version}", version=r["wine_reported"]) + ")" if r["wine_reported"] else "")
              + (" · " + tr("only a hint, fewer than 3 repetitions") if r["runs"] < 3 else "")]
+    if r.get("under_pressure"):
+        mb, before, peak = r.get("pressure_mb", 0), r.get("pressure_before", 1), r.get("pressure_peak", 1)
+        if peak <= 1:
+            lines.append("  " + tr("warning: --under-pressure held {mb} MB, but macOS memory pressure stayed normal ({before} → {peak}); reserves may not have been triggered", mb=mb, before=before, peak=peak))
+        else:
+            lines.append("  " + tr("under pressure: held {mb} MB, macOS memory pressure {before} → {peak}", mb=mb, before=before, peak=peak))
     for name, p in r["probes"].items():
         disk = ""
         if name.startswith("shaders") and p.get("runs"):
@@ -431,8 +474,7 @@ def examine(argv):
         p.error(show(e))
     under_pressure = a.under_pressure or a.mode == "stress"
     header = {"v": FORMAT, "memgov": VERSION, "mac": mac, "layer": profile.id, "arch": a.arch, "graphics_version": profile.graphics_version,
-              "wine_version": profile.wine_version, "wine_reported": None, "size_mb": a.size_mb, "runs": runs, "seed": seed, "interrupted": False,
-              **({"under_pressure": True} if under_pressure else {})}
+              "wine_version": profile.wine_version, "wine_reported": None, "size_mb": a.size_mb, "runs": runs, "seed": seed, "interrupted": False}
     base = None
     if a.baseline:
         try:
@@ -449,7 +491,9 @@ def examine(argv):
     arch = "" if a.arch == "x86_64" else f"--arch {a.arch} "
     try:
         with measurement_lock(), live.live_session(a.live, a.out) as hub:
-            with memory_pressure(under_pressure, mac["ram_mb"]), temporary_prefix(root, dict(os.environ)) as run_env:
+            with memory_pressure(under_pressure, mac["ram_mb"]) as pressure_mb, \
+                 track_pressure(under_pressure, mac["pressure"]) as pressure_state, \
+                 temporary_prefix(root, dict(os.environ)) as run_env:
                 old_prefix = os.environ.get("WINEPREFIX")
                 if "WINEPREFIX" in run_env and run_env["WINEPREFIX"] != old_prefix:
                     os.environ["WINEPREFIX"] = run_env["WINEPREFIX"]
@@ -464,7 +508,10 @@ def examine(argv):
             for name, r in results.items():
                 r["repeat"] = (f"python3 -m memgov.exam --target {card} --root <installation> "
                                f"{arch}--probe {name} --runs {runs} --size-mb {a.size_mb} --timeout {a.timeout} --seed {seed}")
-            report = {**header, "wine_reported": wine_reported(results), "interrupted": stop.is_set(), "probes": results}
+            pressure_info = ({"under_pressure": True, "pressure_mb": pressure_mb,
+                              "pressure_before": pressure_state["before"], "pressure_peak": pressure_state["peak"]}
+                             if under_pressure else {})
+            report = {**header, **pressure_info, "wine_reported": wine_reported(results), "interrupted": stop.is_set(), "probes": results}
             path = save(a.out, profile.id, report)
             print(table(report) + "\n  " + tr("report: {path}", path=path))
             if hub is not None:

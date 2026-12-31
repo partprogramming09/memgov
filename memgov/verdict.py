@@ -57,7 +57,7 @@ PASSING = NO_MEMORY | {0x887A0005, 0x887A0006, 0x887A0007}
 OK, BROKEN, BETTER, ABSENT, UNKNOWN = t("passes"), t("breaks"), t("improvable"), t("not implemented"), t("inconclusive")
 GAVE_BACK = t("it gave the memory back")
 
-FIELDS = {"empty": set(), "filled": set(), "released": {"hr"}, "done": {"wine"}, "error": {"what", "hr"},
+FIELDS = {"empty": set(), "plain": {"count"}, "filled": set(), "released": {"hr"}, "done": {"wine"}, "error": {"what", "hr"},
           "restored": {"hr", "count", "answered", "changed", "damaged"},
           "budget": {"hr", "budget_mb", "other_mb", "cookie", "told_at_once", "notice_hr", "other_hr"}, "rewritten": {"unlocked"}, **{lap: {"count"} for lap in LAPS},
           "samplers": {"hr", "spare_hr", "count", "made", "few_wrong", "wrong"}, "heaps": {"hr", "count", "made", "spare_hr", "blank"}}
@@ -95,8 +95,10 @@ def judge(probe, size_mb, steps, ram_mb):
         if e["hr"] in NOT_OFFERED and e["what"] not in COMPILER:
             return ABSENT, t("the layer does not offer what the probe asks for ({what}, {hr:#x})", what=e["what"], hr=e["hr"])
         return UNKNOWN, t("the probe failed in {what} ({hr:#x})", what=e["what"], hr=e["hr"])
-    if probe.startswith(("cycles", "shaders", "pipelines")):
+    if probe.startswith(("cycles", "shaders")):
         return _laps(steps)
+    if probe == "pipelines12":
+        return _pipelines(steps)
     reloads = probe.startswith("reload")
     needed = [ANSWER[probe]] if probe in ANSWER else ["empty", "filled"] + ([] if reloads else ["released"])
     refused = "released" in steps and failed(steps["released"]["hr"])
@@ -240,6 +242,34 @@ def _laps(steps):
         return UNKNOWN, t("it only grew at the end, so it is not known whether it goes on: {mb} MB", mb=shown)
     return BETTER, t("it keeps some of each one let go, about {kb} KB, and no ceiling was seen: {mb} MB",
                      kb=(second + third) * 512 // count, mb=shown)
+
+
+def _pipelines(steps):
+    needed = ("empty", "plain", "filled", "lap1", "lap2", "lap3")
+    missing = [s for s in (*needed, "done") if s not in steps]
+    if missing:
+        return UNKNOWN, t("the probe never reached the step {step}", step=missing[0])
+    if any(steps[s].get("restless") for s in needed):
+        return UNKNOWN, t("the memory use never settled between laps")
+    mb0, mb1, mb2, l1, l2, l3 = (steps[s]["mb"][-1] for s in needed)
+    if None in (mb0, mb1, mb2, l1, l2, l3):
+        return UNKNOWN, t("the memory use could not be read")
+    count = steps["plain"]["count"]
+    plain_mb, layout_mb = max(0, mb1 - mb0), max(0, mb2 - mb1)
+    extra_mb = layout_mb - plain_mb
+    bloat_limit = max(6, count // 1024)
+    if extra_mb >= bloat_limit:
+        return BETTER, t("an input layout adds {mb} MB across {count} live pipelines (about {kb} KB each; {plain} vs {with_layout} MB)",
+                         mb=extra_mb, count=count, kb=extra_mb * 1024 // count, plain=plain_mb, with_layout=layout_mb)
+    lap_count, second, third = steps["lap3"]["count"], l2 - l1, l3 - l2
+    shown = " → ".join(map(str, (l1, l2, l3)))
+    if third >= GROWS_MB:
+        if second < 1 or second + third < 2 * GROWS_MB:
+            return UNKNOWN, t("it only grew at the end, so it is not known whether it goes on: {mb} MB", mb=shown)
+        return BETTER, t("it keeps some of each one let go, about {kb} KB, and no ceiling was seen: {mb} MB",
+                         kb=(second + third) * 512 // lap_count, mb=shown)
+    return OK, t("{count} live pipelines without and with input layout took {plain} and {with_layout} MB, and stayed flat after release ({mb} MB)",
+                 count=count, plain=plain_mb, with_layout=layout_mb, mb=shown)
 
 
 def _samplers(s):

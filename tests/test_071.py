@@ -108,6 +108,51 @@ class Release071Test(unittest.TestCase):
         self.assertIn("event: done", captured[0])
         self.assertIn("data: {}", captured[0])
 
+    def test_under_pressure_records_peak_and_warns_when_normal(self):
+        import contextlib
+        import io
+        import sys
+        done = {"budget": {"answers": "graphics", "runs": [{"steps": {"done": {"wine": "11.0"}}}], "verdict": "passes", "reason": "ok"}}
+        mac = {"macos": "27.2", "chip": "M1 Pro", "ram_mb": 16384, "battery": False, "swap_used_mb": 0, "pressure": 1}
+        for levels, want_peak, expect_warn in (([1, 1, 1], 1, True), ([1, 2, 1], 2, False)):
+            seq = iter(levels)
+            def fake_pressure():
+                try:
+                    return next(seq)
+                except StopIteration:
+                    return levels[-1]
+            with self.subTest(levels=levels), tempfile.TemporaryDirectory() as tmp:
+                card = os.path.join(tmp, "card.json")
+                out = os.path.join(tmp, "out")
+                with open(card, "w", encoding="utf-8") as f:
+                    json.dump({"id": "x", "graphics_version": "1", "wine_version": "2", "launch": [sys.executable, "{exe}"],
+                               "api": ["d3d11"], "arch": ["x86_64"], "wrapper": "no"}, f)
+                printed = io.StringIO()
+                with mock.patch.object(exam.macos, "machine", return_value=dict(mac)), \
+                     mock.patch.object(exam.macos, "pressure", side_effect=fake_pressure), \
+                     mock.patch.object(exam, "exam", return_value=done), \
+                     mock.patch.object(exam, "EXAM", __file__), \
+                     mock.patch.object(exam, "memory_pressure", lambda enabled, ram_mb: contextlib.nullcontext(2048 if enabled else 0)), \
+                     mock.patch("signal.signal"), \
+                     contextlib.redirect_stdout(printed):
+                    code = exam.main(["--target", card, "--root", tmp, "--probe", "budget", "--under-pressure", "--runs", "1", "--out", out])
+                self.assertEqual(code, 0)
+                rep_file = os.path.join(out, os.listdir(out)[0])
+                with open(rep_file, encoding="utf-8") as f:
+                    rep = json.load(f)
+                self.assertTrue(rep["under_pressure"])
+                self.assertEqual(rep["pressure_mb"], 2048)
+                self.assertEqual(rep["pressure_before"], 1)
+                self.assertEqual(rep["pressure_peak"], want_peak)
+                text = printed.getvalue()
+                if expect_warn:
+                    self.assertIn("warning: --under-pressure held 2048 MB", text)
+                    self.assertIn("1 → 1", text)
+                else:
+                    self.assertNotIn("stayed normal", text)
+                    self.assertIn("under pressure: held 2048 MB", text)
+                    self.assertIn("1 → 2", text)
+
 
 if __name__ == "__main__":
     unittest.main()

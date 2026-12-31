@@ -128,6 +128,37 @@ class JudgeTest(unittest.TestCase):
         del restless["lap3"]
         self.assertEqual(V.judge("cycles12", 256, {**restless, "done": {}}, 16384)[0], V.UNKNOWN)
 
+    def test_pipelines12_bloat_and_leak(self):
+        base = {
+            "empty": {"mb": [50]},
+            "plain": {"mb": [54], "count": 6144},
+            "filled": {"mb": [58]},
+            "lap1": {"mb": [58], "count": 12288},
+            "lap2": {"mb": [58], "count": 12288},
+            "lap3": {"mb": [59], "count": 12288},
+            "done": {},
+        }
+        got = V.judge("pipelines12", 256, base, 16384)
+        self.assertEqual(got[0], V.OK)
+        self.assertIn("6144 live pipelines", got[1])
+        self.assertIn("stayed flat after release", got[1])
+
+        bloat = {**base, "filled": {"mb": [84]}}
+        got = V.judge("pipelines12", 256, bloat, 16384)
+        self.assertEqual(got[0], V.BETTER)
+        self.assertIn("an input layout adds 26 MB", got[1])
+
+        leaked = {**base, "lap1": {"mb": [60], "count": 12288}, "lap2": {"mb": [76], "count": 12288}, "lap3": {"mb": [92], "count": 12288}}
+        got = V.judge("pipelines12", 256, leaked, 16384)
+        self.assertEqual(got[0], V.BETTER)
+        self.assertIn("it keeps some", got[1])
+
+        restless = {**base, "plain": {"mb": [54], "count": 6144, "restless": True}}
+        self.assertEqual(V.judge("pipelines12", 256, restless, 16384)[0], V.UNKNOWN)
+
+        missing_plain = {k: v for k, v in base.items() if k != "plain"}
+        self.assertEqual(V.judge("pipelines12", 256, missing_plain, 16384)[0], V.UNKNOWN)
+
     def test_memory_written_again_counts_again(self):
         for again, after, verdict, why in ((266, 10, V.OK, "gave the memory back"), (241, 10, V.OK, "gave"), (12, 10, V.BETTER, "written again"),
                                            (266, 266, V.BETTER, "gives nothing back"), (None, 10, V.UNKNOWN, "could not be read")):

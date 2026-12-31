@@ -414,7 +414,7 @@ def save_raw(report_path, frames_ms, samples):
     payload = {
         "v": 1,
         "frames_ms": [round(t, 2) for t in frames_ms],
-        "samples": [[round(s.t_ms, 1), s.disk_bytes, s.swap_pages, s.pressure, s.footprint_mb] for s in samples],
+        "samples": [[round(s.t_ms, 1), s.disk_bytes, s.swap_pages, s.pressure, s.footprint_mb, round(s.cpu_ms, 2)] for s in samples],
     }
     with gzip.open(raw_path, "wt", encoding="utf-8") as f:
         json.dump(payload, f, separators=(",", ":"))

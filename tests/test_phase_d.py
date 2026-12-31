@@ -43,6 +43,16 @@ class PhaseDTest(unittest.TestCase):
         self.assertEqual(len(rejudged), 1)
         self.assertEqual(rejudged[0]["cause"], judge.CAUSE_CPU)
 
+        # round-trip via save_raw / load_raw must preserve cpu_ms so rejudge still sees CAUSE_CPU
+        from memgov import observe
+        with tempfile.TemporaryDirectory() as tmp:
+            rep_path = os.path.join(tmp, "cpu.json")
+            raw_name = observe.save_raw(rep_path, frames, samples_cpu)
+            with open(rep_path, "w", encoding="utf-8") as f:
+                json.dump({"raw_readings": raw_name}, f)
+            got_frames, got_samples = observe.load_raw(rep_path)
+        self.assertEqual(judge.rejudge(got_frames, got_samples)[0]["cause"], judge.CAUSE_CPU)
+
     def test_auto_attach_prefers_name_and_falls_back_to_pid(self):
         calls = []
 

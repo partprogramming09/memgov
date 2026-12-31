@@ -127,7 +127,11 @@ struct Canvas {
   }
 
   void Frame(ColorId border, ColorId fill, LONG x, LONG y, LONG w, LONG h, LONG t = 1) {
-    Rect(border, x, y, w, h);
+    // 4 tiras en lugar de rectángulo lleno: el orden de dibujo es por ColorId y un borde sólido taparía rellenos menores (cBg, cCard).
+    Rect(border, x, y, w, t);
+    Rect(border, x, y + h - t, w, t);
+    Rect(border, x, y + t, t, h - 2 * t);
+    Rect(border, x + w - t, y + t, t, h - 2 * t);
     Rect(fill, x + t, y + t, w - 2 * t, h - 2 * t);
   }
 

@@ -35,7 +35,7 @@ class RawReadingsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             rep_path = os.path.join(tmp, "20261231-120000-mullion.json")
             frames = [100.0, 116.67, 133.33]
-            samples = [Sample(100.0, 4096, 10, 1, 512), Sample(150.0, 8192, 10, 1, 520)]
+            samples = [Sample(100.0, 4096, 10, 1, 512, 12.5), Sample(150.0, 8192, 10, 1, 520, 45.75)]
             name = observe.save_raw(rep_path, frames, samples)
             self.assertEqual(name, "20261231-120000-mullion.raw.json.gz")
             with open(rep_path, "w", encoding="utf-8") as f:
@@ -43,6 +43,19 @@ class RawReadingsTest(unittest.TestCase):
             got_frames, got_samples = observe.load_raw(rep_path)
             self.assertEqual(got_frames, frames)
             self.assertEqual(got_samples, samples)
+
+    def test_load_raw_accepts_legacy_5_column_rows(self):
+        import gzip
+        with tempfile.TemporaryDirectory() as tmp:
+            raw_path = os.path.join(tmp, "legacy.raw.json.gz")
+            rep_path = os.path.join(tmp, "legacy.json")
+            with gzip.open(raw_path, "wt", encoding="utf-8") as f:
+                json.dump({"v": 1, "frames_ms": [10.0, 20.0], "samples": [[10.0, 0, 0, 1, 100]]}, f)
+            with open(rep_path, "w", encoding="utf-8") as f:
+                json.dump({"raw_readings": "legacy.raw.json.gz"}, f)
+            got_frames, got_samples = observe.load_raw(rep_path)
+            self.assertEqual(got_frames, [10.0, 20.0])
+            self.assertEqual(got_samples, [Sample(10.0, 0, 0, 1, 100, 0.0)])
 
 
 class CompareBuildsTest(unittest.TestCase):

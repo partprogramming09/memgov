@@ -661,45 +661,84 @@ int Shaders12() {
   }, [&] { gpu.Draw(); });
 }
 
-UINT pipeline12_count = 400;
+UINT pipeline12_count = 6144;
 
-// Pipelines gráficos con input layout: atrapa memoria retenida por PSO gráfico (como en Monster Hunter Rise).
+// Pipelines gráficos vivos sin y con input layout: atrapa el coste por PSO con layout (como en Monster Hunter Rise, PR #833) y fugas al soltarlos.
 int Pipelines12() {
   Twelve gpu;
+  auto draw = [&] { gpu.Draw(); };
   const auto vs = Compile(
-      "struct VSIn { float3 p : POSITION; float3 n : NORMAL; float2 uv : TEXCOORD0; float4 c : COLOR0; };\n"
-      "float4 main(VSIn i) : SV_Position { return float4(i.p + i.n * 0.01, 1.0) + i.c * 0.0 + float4(i.uv, 0, 0) * 0.0; }\n",
+      "cbuffer c : register(b0) { uint v; };\n"
+      "float4 main(uint i : SV_VertexID) : SV_Position { return float4((i & 1) ? 1.0f : -1.0f, (i >> 1) ? 1.0f : -1.0f, 0.0f, 1.0f); }\n",
       "vs_5_0");
-  const auto ps = Compile("float4 main() : SV_Target { return float4(0.2, 0.5, 0.9, 1.0); }\n", "ps_5_0");
-  const D3D12_ROOT_SIGNATURE_DESC layout{0, nullptr, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+  const auto ps = Compile(
+      "cbuffer c : register(b0) { uint v; };\n"
+      "float4 main() : SV_Target { return float4(v * 0.001f, 0.5f, 0.9f, 1.0f); }\n",
+      "ps_5_0");
+  D3D12_ROOT_PARAMETER param{};
+  param.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+  param.Constants = {0, 0, 1};
+  const D3D12_ROOT_SIGNATURE_DESC layout{1, &param, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
   ComPtr<ID3DBlob> signature, errors;
   ComPtr<ID3D12RootSignature> root;
   TRY("D3D12SerializeRootSignature", D3D12SerializeRootSignature(&layout, D3D_ROOT_SIGNATURE_VERSION_1, &signature, &errors));
   TRY("CreateRootSignature", gpu.device->CreateRootSignature(0, signature->GetBufferPointer(), signature->GetBufferSize(), IID_PPV_ARGS(&root)));
-  const D3D12_INPUT_ELEMENT_DESC elems[4] = {
+  const D3D12_INPUT_ELEMENT_DESC elems[3] = {
       {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
       {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
       {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-      {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 32, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
   };
-  return Laps(pipeline12_count, [&](UINT lap) {
-    std::vector<ComPtr<ID3D12PipelineState>> kept(pipeline12_count);
-    for (UINT i = 0; i < pipeline12_count; i++) {
-      D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
-      desc.pRootSignature = root.Get();
-      desc.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
-      desc.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
-      desc.InputLayout = {elems, 4};
-      desc.SampleMask = ~0u, desc.SampleDesc.Count = 1;
-      desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
-      desc.RasterizerState.CullMode = ((lap + i) & 1) ? D3D12_CULL_MODE_BACK : D3D12_CULL_MODE_NONE;
-      desc.BlendState.RenderTarget[0].RenderTargetWriteMask = static_cast<UINT8>(1 + ((lap * pipeline12_count + i) % 15));
-      desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-      desc.NumRenderTargets = 1, desc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
-      TRY("CreateGraphicsPipelineState", gpu.device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&kept[i])));
+  auto make = [&](INT bias, UINT inputs) {
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
+    desc.pRootSignature = root.Get();
+    desc.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
+    desc.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
+    desc.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    desc.SampleMask = ~0u, desc.SampleDesc.Count = 1;
+    desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    desc.RasterizerState.DepthBias = bias;
+    desc.InputLayout = {inputs ? elems : nullptr, inputs};
+    desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    desc.NumRenderTargets = 1, desc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+    ComPtr<ID3D12PipelineState> pso;
+    TRY("CreateGraphicsPipelineState", gpu.device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pso)));
+    return pso;
+  };
+  // Calentamiento antes de medir: crea los objetos compartidos que los demás reutilizan.
+  auto warm_plain = make(-1, 0);
+  auto warm_layout = make(-2, 3);
+  draw();
+  SendAndWait("empty", "", draw);
+  std::vector<ComPtr<ID3D12PipelineState>> plain(pipeline12_count);
+  for (UINT i = 0; i < pipeline12_count; i++)
+    plain[i] = make(static_cast<INT>(i + 1), 0);
+  draw();
+  SendAndWait("plain", Field("count", pipeline12_count), draw);
+  std::vector<ComPtr<ID3D12PipelineState>> with_layout(pipeline12_count);
+  for (UINT i = 0; i < pipeline12_count; i++)
+    with_layout[i] = make(static_cast<INT>(pipeline12_count + i + 1), 3);
+  draw();
+  SendAndWait("filled", "", draw);
+  with_layout.clear();
+  plain.clear();
+  draw();
+  SendAndWait("lap1", Field("count", 2 * pipeline12_count), draw);
+  for (UINT lap = 2; lap <= 3; lap++) {
+    {
+      std::vector<ComPtr<ID3D12PipelineState>> lap_plain(pipeline12_count);
+      std::vector<ComPtr<ID3D12PipelineState>> lap_layout(pipeline12_count);
+      const INT base_bias = static_cast<INT>(lap * 2 * pipeline12_count);
+      for (UINT i = 0; i < pipeline12_count; i++)
+        lap_plain[i] = make(base_bias + static_cast<INT>(i + 1), 0);
+      for (UINT i = 0; i < pipeline12_count; i++)
+        lap_layout[i] = make(base_bias + static_cast<INT>(pipeline12_count + i + 1), 3);
+      draw();
     }
-    gpu.Draw();
-  }, [&] { gpu.Draw(); });
+    draw();
+    SendAndWait("lap" + std::to_string(lap), Field("count", 2 * pipeline12_count), draw);
+  }
+  return 0;
 }
 
 // Lo que Microsoft deja poner a la vez en un heap de samplers; en un M1 o M2, Metal solo distingue 1024 y al pasarse no avisa.

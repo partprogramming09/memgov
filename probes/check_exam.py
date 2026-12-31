@@ -17,9 +17,12 @@ OFFERS = [("reclaim_lies", BLAME, "it changed (1 of 16)"), ("reclaim_silent", BL
           ("reclaim_admits", FINE, ""), ("reclaim_true_is_2", FINE, ""), ("reclaim_answers", FINE, ""), ("offer_absent", ("not implemented",), ""), ("offer_gpu_lost", ("inconclusive",), "lost the graphics")]
 CASES = [("mem_reset", "undo_lies", BLAME, "it changed (1 of 16)"), ("mem_reset", "reset_neighbours", BLAME, "had to keep"), ("mem_reset", "reset_frees", ("passes",), ""),
          ("mem_reset", "reset_uncounted", ("improvable",), "written again"), ("mem_reset", "reset_unlocks", BLAME, "protection of read-only"),
-         *((probe, *case) for probe in ("cycles11", "cycles12", "shaders11", "shaders12", "pipelines12") for case in (("grows", ("improvable",), "it keeps some"),
+         *((probe, *case) for probe in ("cycles11", "cycles12", "shaders11", "shaders12") for case in (("grows", ("improvable",), "it keeps some"),
                                        # las capas de verdad ya guardan algo de cada shader de DX11: con esa base no puede salir limpio
                                        ("hoards", FINE if probe == "shaders11" else ("passes",), ""))),
+         ("pipelines12", "pipelines_bloat", ("improvable",), "an input layout adds"),
+         ("pipelines12", "grows", ("improvable",), "it keeps some"),
+         ("pipelines12", "hoards", ("passes",), ""),
          *((probe, *case) for probe in ("offer_texture", "offer_buffer") for case in OFFERS),
          ("destroy11", "leaks", ("improvable",), "it keeps"), ("destroy12", "leaks", ("improvable",), "it keeps"), ("destroy11", "late", ("passes",), "gave the memory back in"),
          ("reload11", "leaks", ("improvable",), "still there"), ("reload12", "leaks", ("improvable",), "still there"),

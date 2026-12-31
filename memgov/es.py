@@ -392,10 +392,18 @@ ES = {
     # fase E: prueba pipelines12
     "Graphics pipelines with input layouts made and let go (DX12)":
         "Pipelines gráficos con input layouts creados y soltados (DX12)",
+    "an input layout adds {mb} MB across {count} live pipelines (about {kb} KB each; {plain} vs {with_layout} MB)":
+        "un input layout añade {mb} MB en {count} pipelines vivos (unos {kb} KB cada uno; {plain} frente a {with_layout} MB)",
+    "{count} live pipelines without and with input layout took {plain} and {with_layout} MB, and stayed flat after release ({mb} MB)":
+        "{count} pipelines vivos sin y con input layout ocuparon {plain} y {with_layout} MB, y se mantuvieron estables tras soltarlos ({mb} MB)",
 
     # 0.7.1: --live y --under-pressure
     "hold bounded RAM pressure in the background to test whether the layer releases reserves":
         "mantener presión de RAM acotada en segundo plano para probar si la capa suelta reservas",
     "start the local web dashboard and stream readings in real time":
         "arrancar el panel web local y enviar las lecturas en tiempo real",
+    "warning: --under-pressure held {mb} MB, but macOS memory pressure stayed normal ({before} → {peak}); reserves may not have been triggered":
+        "aviso: --under-pressure retuvo {mb} MB, pero la presión de memoria de macOS siguió normal ({before} → {peak}); puede que las reservas no se activaran",
+    "under pressure: held {mb} MB, macOS memory pressure {before} → {peak}":
+        "bajo presión: retuvo {mb} MB, presión de memoria de macOS {before} → {peak}",
 }

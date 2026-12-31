@@ -179,7 +179,21 @@ HRESULT Pipeline(ID3D12Device *self, const D3D12_COMPUTE_PIPELINE_STATE_DESC *de
 
 HRESULT (*real_gfx_pipeline)(ID3D12Device *, const D3D12_GRAPHICS_PIPELINE_STATE_DESC *, REFIID, void **);
 HRESULT GfxPipeline(ID3D12Device *self, const D3D12_GRAPHICS_PIPELINE_STATE_DESC *desc, REFIID id, void **out) {
-  Hoard();
+  static UINT made;
+  if (desc->RasterizerState.DepthBias < 0) {
+    if (Is("hoards") && made == 0) {
+      constexpr UINT warm = 2 << 20;
+      Fill(VirtualAlloc(nullptr, warm, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE), warm, 9000);
+    }
+    made++;
+  } else if (Is("pipelines_bloat") && desc->InputLayout.NumElements > 0 &&
+             desc->RasterizerState.DepthBias <= 2 * static_cast<INT>(pipeline12_count)) {
+    constexpr UINT bytes = 16384;
+    Fill(VirtualAlloc(nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE), bytes, 9100 + made++);
+  } else if (Is("grows")) {
+    constexpr UINT bytes = 8192;
+    Fill(VirtualAlloc(nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE), bytes, 9200 + made++);
+  }
   return real_gfx_pipeline(self, desc, id, out);
 }
 
@@ -303,7 +317,7 @@ void Install(const std::string &name) {
   } else if (name.ends_with("12")) {
     twelve = new Twelve;
     // menos que el tope de cualquier Mac: así el caso sano sale sano aunque la capa de debajo se quede corta
-    sampler_count = 512, heap_count = 12, record_calls = 100, indirect_max = 16;
+    sampler_count = 512, heap_count = 12, record_calls = 100, indirect_max = 16, pipeline12_count = 1024;
     if (name == "record12" || name == "indirect12") {
       Replace(twelve->device.Get(), &ID3D12Device::CreateCommandAllocator, reinterpret_cast<void *>(Allocator), real_allocator);
       Replace(twelve->allocator.Get(), &ID3D12CommandAllocator::Release, reinterpret_cast<void *>(Release), real_release);

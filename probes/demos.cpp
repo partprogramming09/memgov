@@ -159,9 +159,9 @@ struct DemoScreen {
     } else if (res.view == DemoResult::kSwatch) {
       LONG boxW = inW / 2 - 40, boxH = inH - 80;
       c.Text(cInk, inX + 20, inY, res.left_label, 3);
-      c.Frame(cBorder, res.left_color, inX + 20, inY + 42, boxW, boxH, 2);
+      c.Frame(res.left_color == cCard ? cGrey : cBorder, res.left_color, inX + 20, inY + 42, boxW, boxH, 2);
       c.Text(cInk, inX + inW / 2 + 20, inY, res.right_label, 3);
-      c.Frame(cBorder, res.right_color, inX + inW / 2 + 20, inY + 42, boxW, boxH, 2);
+      c.Frame(res.right_color == cCard ? cGrey : cBorder, res.right_color, inX + inW / 2 + 20, inY + 42, boxW, boxH, 2);
     }
 
     const UINT now = chain->GetCurrentBackBufferIndex();
@@ -616,17 +616,23 @@ DemoResult RunPracticeLive(Twelve &gpu, const AdapterInfo &ai, const Options &op
   return r;
 }
 
-// 12 pipeline-stats (NUEVA): impacto de D3D12_QUERY_TYPE_PIPELINE_STATISTICS ON vs OFF
+// 12 pipeline-stats (NUEVA): impacto de D3D12_QUERY_TYPE_PIPELINE_STATISTICS ON vs OFF con un render target real
 DemoResult RunPipelineStats(Twelve &gpu, const AdapterInfo &ai, const Options &opt) {
-  UINT draws = opt.count ? std::clamp(opt.count, 50u, 2000u) : 400u;
+  UINT draws = opt.count ? std::clamp(opt.count, 50u, 8000u) : 1500u;
   Clock clk;
-  const auto vs = Compile("float4 main(uint i : SV_VertexID) : SV_Position { return float4((i & 1) * 0.5, (i >> 1) * 0.5, 0, 1); }\n", "vs_5_0");
+  const auto vs = Compile(
+      "float4 main(uint i : SV_VertexID) : SV_Position {\n"
+      "  float2 p = (i == 0) ? float2(-0.5, -0.5) : ((i == 1) ? float2(0.5, -0.5) : float2(0.0, 0.5));\n"
+      "  return float4(p, 0.0, 1.0);\n"
+      "}\n",
+      "vs_5_0");
   const auto ps = Compile("float4 main() : SV_Target { return float4(0.1, 0.7, 0.4, 1.0); }\n", "ps_5_0");
   auto root = Root(gpu, {0, nullptr, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE});
   D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
   desc.pRootSignature = root.Get();
   desc.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
   desc.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
+  desc.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
   desc.SampleMask = ~0u, desc.SampleDesc.Count = 1;
   desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID, desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
   desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
@@ -634,30 +640,50 @@ DemoResult RunPipelineStats(Twelve &gpu, const AdapterInfo &ai, const Options &o
   ComPtr<ID3D12PipelineState> pso;
   TRY("CreateGraphicsPipelineState", gpu.device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pso)));
 
+  constexpr UINT kRtSize = 512;
+  auto rt = gpu.Create({D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, kRtSize, kRtSize, 1, 1, kFormat, {1, 0},
+                        D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET},
+                       D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+  D3D12_DESCRIPTOR_HEAP_DESC rtv_desc{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+  ComPtr<ID3D12DescriptorHeap> rtv_heap;
+  TRY("CreateDescriptorHeap", gpu.device->CreateDescriptorHeap(&rtv_desc, IID_PPV_ARGS(&rtv_heap)));
+  const D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtv_heap->GetCPUDescriptorHandleForHeapStart();
+  gpu.device->CreateRenderTargetView(rt.Get(), nullptr, rtv);
+  const D3D12_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(kRtSize), static_cast<float>(kRtSize), 0.0f, 1.0f};
+  const D3D12_RECT scissor{0, 0, static_cast<LONG>(kRtSize), static_cast<LONG>(kRtSize)};
+  const float clear_color[4] = {0.05f, 0.05f, 0.08f, 1.0f};
+
   D3D12_QUERY_HEAP_DESC qd{D3D12_QUERY_HEAP_TYPE_PIPELINE_STATISTICS, 16, 0};
   ComPtr<ID3D12QueryHeap> qheap;
   TRY("CreateQueryHeap", gpu.device->CreateQueryHeap(&qd, IID_PPV_ARGS(&qheap)));
 
-  auto measure = [&](bool with_stats) {
-    std::vector<double> samples;
-    for (int f = 0; f < 10; f++) {
-      double t0 = clk.NowMs();
-      gpu.list->SetGraphicsRootSignature(root.Get());
-      gpu.list->SetPipelineState(pso.Get());
-      gpu.list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-      if (with_stats) gpu.list->BeginQuery(qheap.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, 0);
-      for (UINT i = 0; i < draws; i++) gpu.list->DrawInstanced(3, 1, 0, 0);
-      if (with_stats) {
-        gpu.list->EndQuery(qheap.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, 0);
-        gpu.list->ResolveQueryData(qheap.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, 0, 1, gpu.transfer[1].Get(), 0);
-      }
-      gpu.Run();
-      samples.push_back(clk.NowMs() - t0);
+  auto run_one = [&](bool with_stats) {
+    double t0 = clk.NowMs();
+    gpu.list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+    gpu.list->RSSetViewports(1, &vp);
+    gpu.list->RSSetScissorRects(1, &scissor);
+    gpu.list->ClearRenderTargetView(rtv, clear_color, 0, nullptr);
+    gpu.list->SetGraphicsRootSignature(root.Get());
+    gpu.list->SetPipelineState(pso.Get());
+    gpu.list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    if (with_stats) gpu.list->BeginQuery(qheap.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, 0);
+    for (UINT i = 0; i < draws; i++) gpu.list->DrawInstanced(3, 1, 0, 0);
+    if (with_stats) {
+      gpu.list->EndQuery(qheap.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, 0);
+      gpu.list->ResolveQueryData(qheap.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, 0, 1, gpu.transfer[1].Get(), 0);
     }
-    return SummarizeMs(samples).median_ms;
+    gpu.Run();
+    return clk.NowMs() - t0;
   };
-  double off_ms = measure(false);
-  double on_ms = measure(true);
+  run_one(false);
+  run_one(true);
+  std::vector<double> off_samples, on_samples;
+  for (int f = 0; f < 10; f++) {
+    off_samples.push_back(run_one(false));
+    on_samples.push_back(run_one(true));
+  }
+  double off_ms = SummarizeMs(off_samples).median_ms;
+  double on_ms = SummarizeMs(on_samples).median_ms;
 
   DemoResult r;
   r.view = DemoResult::kCompare;
@@ -670,7 +696,7 @@ DemoResult RunPipelineStats(Twelve &gpu, const AdapterInfo &ai, const Options &o
   r.right_color = on_ms > off_ms * 1.25 ? cRed : cBlue;
   double ratio = off_ms > 0.01 ? on_ms / off_ms : 1.0;
   r.title = "12 PIPELINE STATS QUERY (DX12)";
-  r.subtitle = ai.name + "  |  " + std::to_string(draws) + " DRAWS/FRAME";
+  r.subtitle = ai.name + "  |  " + std::to_string(draws) + " DRAWS/FRAME  |  512X512 RT";
   r.kpi = Fmt2(ratio) + "X COST";
   r.legend = "GREEN: WITHOUT PIPELINE_STATISTICS   RED/BLUE: WITH QUERY ACTIVE";
   r.metrics = {{"draws", draws}, {"off_ms", off_ms}, {"on_ms", on_ms}, {"ratio", ratio}};
@@ -934,71 +960,124 @@ DemoResult RunSrgbDepth(Twelve &gpu, const AdapterInfo &ai, const Options &opt) 
   return r;
 }
 
-// 18 border-color (NUEVA): muestrea fuera de [0,1] con borde verde (0, 1, 0, 1)
-DemoResult RunBorderColor(Twelve &gpu, const AdapterInfo &ai, const Options &) {
-  const auto cs = Compile(
-      "Texture2D<float4> tex : register(t0);\n"
-      "SamplerState smp : register(s0);\n"
-      "RWStructuredBuffer<float4> outb : register(u0);\n"
-      "[numthreads(1,1,1)] void main() { outb[0] = tex.SampleLevel(smp, float2(2.5, 2.5), 0); }\n");
-  D3D12_DESCRIPTOR_RANGE srv{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0};
-  D3D12_DESCRIPTOR_RANGE smp{D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, 1, 0, 0, 0};
-  D3D12_ROOT_PARAMETER p[3]{};
-  p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, p[0].DescriptorTable = {1, &srv};
-  p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, p[1].DescriptorTable = {1, &smp};
-  p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
-  auto root = Root(gpu, {3, p, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE});
-  D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
-  pd.pRootSignature = root.Get(), pd.CS = {cs->GetBufferPointer(), cs->GetBufferSize()};
-  ComPtr<ID3D12PipelineState> pso;
-  TRY("CreateComputePipelineState", gpu.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&pso)));
+// 18 border-color (NUEVA): muestrea fuera de [0,1] con borde verde (0, 1, 0, 1) en DX11 (por defecto) o DX12 (--toggle / Space)
+DemoResult RunBorderColor(Twelve &gpu, const AdapterInfo &ai, const Options &opt) {
+  float rr = 0, gg = 0, bb = 0, aa = 0;
+  if (!opt.toggle) {
+    Eleven d11;
+    const auto cs = Compile(
+        "Texture2D<float4> tex : register(t0);\n"
+        "SamplerState smp : register(s0);\n"
+        "RWByteAddressBuffer outb : register(u0);\n"
+        "[numthreads(1,1,1)] void main() { outb.Store4(0, asuint(tex.SampleLevel(smp, float2(2.5, 2.5), 0))); }\n");
+    ComPtr<ID3D11ComputeShader> shader;
+    TRY("CreateComputeShader", d11.device->CreateComputeShader(cs->GetBufferPointer(), cs->GetBufferSize(), nullptr, &shader));
+    std::vector<uint32_t> red(16 * 16, 0xFF0000FFu);
+    D3D11_SUBRESOURCE_DATA init{red.data(), 16 * 4, 0};
+    D3D11_TEXTURE2D_DESC td{16, 16, 1, 1, kFormat, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    ComPtr<ID3D11Texture2D> tex;
+    ComPtr<ID3D11ShaderResourceView> srv;
+    TRY("CreateTexture2D", d11.device->CreateTexture2D(&td, &init, &tex));
+    TRY("CreateShaderResourceView", d11.device->CreateShaderResourceView(tex.Get(), nullptr, &srv));
+    D3D11_BUFFER_DESC ud{16, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS, 0};
+    D3D11_BUFFER_DESC sd_buf{16, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
+    ComPtr<ID3D11Buffer> outb, staging;
+    TRY("CreateBuffer", d11.device->CreateBuffer(&ud, nullptr, &outb));
+    TRY("CreateBuffer", d11.device->CreateBuffer(&sd_buf, nullptr, &staging));
+    D3D11_UNORDERED_ACCESS_VIEW_DESC raw{DXGI_FORMAT_R32_TYPELESS, D3D11_UAV_DIMENSION_BUFFER, {}};
+    raw.Buffer = {0, 4, D3D11_BUFFER_UAV_FLAG_RAW};
+    ComPtr<ID3D11UnorderedAccessView> uav;
+    TRY("CreateUnorderedAccessView", d11.device->CreateUnorderedAccessView(outb.Get(), &raw, &uav));
+    D3D11_SAMPLER_DESC sd{};
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_BORDER;
+    sd.BorderColor[0] = 0.0f; sd.BorderColor[1] = 1.0f; sd.BorderColor[2] = 0.0f; sd.BorderColor[3] = 1.0f;
+    sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+    sd.MaxLOD = D3D11_FLOAT32_MAX;
+    sd.MaxAnisotropy = 1;
+    ComPtr<ID3D11SamplerState> smp;
+    TRY("CreateSamplerState", d11.device->CreateSamplerState(&sd, &smp));
+    ID3D11ShaderResourceView *srvs[] = {srv.Get()};
+    ID3D11SamplerState *smps[] = {smp.Get()};
+    ID3D11UnorderedAccessView *uavs[] = {uav.Get()};
+    d11.context->CSSetShader(shader.Get(), nullptr, 0);
+    d11.context->CSSetShaderResources(0, 1, srvs);
+    d11.context->CSSetSamplers(0, 1, smps);
+    d11.context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
+    d11.context->Dispatch(1, 1, 1);
+    d11.context->CopyResource(staging.Get(), outb.Get());
+    d11.Draw();
+    D3D11_MAPPED_SUBRESOURCE map{};
+    TRY("Map", d11.context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &map));
+    const auto *got = static_cast<const float *>(map.pData);
+    rr = got[0], gg = got[1], bb = got[2], aa = got[3];
+    d11.context->Unmap(staging.Get(), 0);
+  } else {
+    const auto cs = Compile(
+        "Texture2D<float4> tex : register(t0);\n"
+        "SamplerState smp : register(s0);\n"
+        "RWByteAddressBuffer outb : register(u0);\n"
+        "[numthreads(1,1,1)] void main() { outb.Store4(0, asuint(tex.SampleLevel(smp, float2(2.5, 2.5), 0))); }\n");
+    D3D12_DESCRIPTOR_RANGE srv{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0};
+    D3D12_DESCRIPTOR_RANGE smp{D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, 1, 0, 0, 0};
+    D3D12_ROOT_PARAMETER p[3]{};
+    p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, p[0].DescriptorTable = {1, &srv};
+    p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, p[1].DescriptorTable = {1, &smp};
+    p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+    auto root = Root(gpu, {3, p, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE});
+    D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
+    pd.pRootSignature = root.Get(), pd.CS = {cs->GetBufferPointer(), cs->GetBufferSize()};
+    ComPtr<ID3D12PipelineState> pso;
+    TRY("CreateComputePipelineState", gpu.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&pso)));
 
-  D3D12_RESOURCE_DESC td{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, 16, 16, 1, 1, kFormat, {1, 0}, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_NONE};
-  auto tex = gpu.Create(td, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-  auto outb = gpu.Create({D3D12_RESOURCE_DIMENSION_BUFFER, 0, 64, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS},
-                         D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-  D3D12_DESCRIPTOR_HEAP_DESC shd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
-  D3D12_DESCRIPTOR_HEAP_DESC smd{D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 1, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
-  ComPtr<ID3D12DescriptorHeap> sheap, smheap;
-  TRY("CreateDescriptorHeap", gpu.device->CreateDescriptorHeap(&shd, IID_PPV_ARGS(&sheap)));
-  TRY("CreateDescriptorHeap", gpu.device->CreateDescriptorHeap(&smd, IID_PPV_ARGS(&smheap)));
-  gpu.device->CreateShaderResourceView(tex.Get(), nullptr, sheap->GetCPUDescriptorHandleForHeapStart());
-  D3D12_SAMPLER_DESC sd{};
-  sd.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
-  sd.AddressU = sd.AddressV = sd.AddressW = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
-  sd.BorderColor[0] = 0.0f; sd.BorderColor[1] = 1.0f; sd.BorderColor[2] = 0.0f; sd.BorderColor[3] = 1.0f;
-  gpu.device->CreateSampler(&sd, smheap->GetCPUDescriptorHandleForHeapStart());
+    D3D12_RESOURCE_DESC td{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, 16, 16, 1, 1, kFormat, {1, 0}, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_NONE};
+    auto tex = gpu.Create(td, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    auto outb = gpu.Create({D3D12_RESOURCE_DIMENSION_BUFFER, 0, 64, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS},
+                           D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    D3D12_DESCRIPTOR_HEAP_DESC shd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+    D3D12_DESCRIPTOR_HEAP_DESC smd{D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 1, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+    ComPtr<ID3D12DescriptorHeap> sheap, smheap;
+    TRY("CreateDescriptorHeap", gpu.device->CreateDescriptorHeap(&shd, IID_PPV_ARGS(&sheap)));
+    TRY("CreateDescriptorHeap", gpu.device->CreateDescriptorHeap(&smd, IID_PPV_ARGS(&smheap)));
+    gpu.device->CreateShaderResourceView(tex.Get(), nullptr, sheap->GetCPUDescriptorHandleForHeapStart());
+    D3D12_SAMPLER_DESC sd{};
+    sd.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
+    sd.AddressU = sd.AddressV = sd.AddressW = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
+    sd.BorderColor[0] = 0.0f; sd.BorderColor[1] = 1.0f; sd.BorderColor[2] = 0.0f; sd.BorderColor[3] = 1.0f;
+    gpu.device->CreateSampler(&sd, smheap->GetCPUDescriptorHandleForHeapStart());
 
-  ID3D12DescriptorHeap *heaps[] = {sheap.Get(), smheap.Get()};
-  gpu.list->SetDescriptorHeaps(2, heaps);
-  gpu.list->SetComputeRootSignature(root.Get());
-  gpu.list->SetPipelineState(pso.Get());
-  gpu.list->SetComputeRootDescriptorTable(0, sheap->GetGPUDescriptorHandleForHeapStart());
-  gpu.list->SetComputeRootDescriptorTable(1, smheap->GetGPUDescriptorHandleForHeapStart());
-  gpu.list->SetComputeRootUnorderedAccessView(2, outb->GetGPUVirtualAddress());
-  gpu.list->Dispatch(1, 1, 1);
-  gpu.Turn(outb.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-  gpu.list->CopyBufferRegion(gpu.transfer[1].Get(), 0, outb.Get(), 0, 16);
-  gpu.Run();
+    ID3D12DescriptorHeap *heaps[] = {sheap.Get(), smheap.Get()};
+    gpu.list->SetDescriptorHeaps(2, heaps);
+    gpu.list->SetComputeRootSignature(root.Get());
+    gpu.list->SetPipelineState(pso.Get());
+    gpu.list->SetComputeRootDescriptorTable(0, sheap->GetGPUDescriptorHandleForHeapStart());
+    gpu.list->SetComputeRootDescriptorTable(1, smheap->GetGPUDescriptorHandleForHeapStart());
+    gpu.list->SetComputeRootUnorderedAccessView(2, outb->GetGPUVirtualAddress());
+    gpu.list->Dispatch(1, 1, 1);
+    gpu.Turn(outb.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    gpu.list->CopyBufferRegion(gpu.transfer[1].Get(), 0, outb.Get(), 0, 16);
+    gpu.Run();
 
-  float *got = nullptr;
-  D3D12_RANGE all{0, 16}, none{0, 0};
-  TRY("Map", gpu.transfer[1]->Map(0, &all, reinterpret_cast<void **>(&got)));
-  float rr = got[0], gg = got[1], bb = got[2], aa = got[3];
-  gpu.transfer[1]->Unmap(0, &none);
+    float *got = nullptr;
+    D3D12_RANGE all{0, 16}, none{0, 0};
+    TRY("Map", gpu.transfer[1]->Map(0, &all, reinterpret_cast<void **>(&got)));
+    rr = got[0], gg = got[1], bb = got[2], aa = got[3];
+    gpu.transfer[1]->Unmap(0, &none);
+  }
   bool match = std::fabs(rr) < 0.05f && std::fabs(gg - 1.0f) < 0.05f && std::fabs(bb) < 0.05f;
+  bool is_white = rr > 0.9f && gg > 0.9f && bb > 0.9f;
 
   DemoResult r;
   r.view = DemoResult::kSwatch;
   r.left_label = "ASKED: GREEN (0, 1, 0, 1)";
   r.right_label = "GOT: (" + Fmt1(rr) + ", " + Fmt1(gg) + ", " + Fmt1(bb) + ", " + Fmt1(aa) + ")";
   r.left_color = cGreen;
-  r.right_color = match ? cGreen : cRed;
-  r.title = "18 SAMPLER BORDER COLOR";
-  r.subtitle = ai.name + "  |  ADDRESS_MODE_BORDER AT UV (2.5, 2.5)";
+  r.right_color = match ? cGreen : (is_white ? cCard : cRed);
+  r.title = std::string("18 SAMPLER BORDER COLOR (") + (opt.toggle ? "DX12" : "DX11") + ")";
+  r.subtitle = ai.name + "  |  ADDRESS_MODE_BORDER AT UV (2.5, 2.5)  |  SPACE: DX11/DX12";
   r.kpi = match ? "MATCH" : "WRONG COLOR";
-  r.legend = match ? "GREEN: BORDER COLOR RETURNED CORRECTLY" : "RED: BORDER COLOR DOES NOT MATCH REQUESTED GREEN";
-  r.metrics = {{"r", rr}, {"g", gg}, {"b", bb}, {"a", aa}, {"match", match ? 1.0 : 0.0}};
+  r.legend = match ? "GREEN: BORDER COLOR RETURNED CORRECTLY" : "WHITE/RED: BORDER COLOR DOES NOT MATCH REQUESTED GREEN";
+  r.metrics = {{"r", rr}, {"g", gg}, {"b", bb}, {"a", aa}, {"match", match ? 1.0 : 0.0}, {"dx12", opt.toggle ? 1.0 : 0.0}};
   return r;
 }
 
@@ -1021,7 +1100,7 @@ constexpr DemoEntry kDemos[] = {
     {"pipelines",      "09  Graphics PSOs + input layout (PR #833)",       1000, RunPipelines},
     {"shader-cache",   "10  Cold vs warm shader cache pass",               30,   RunShaderCache},
     {"practice-live",  "11  Controlled live texture pool scene",           30,   RunPracticeLive},
-    {"pipeline-stats", "12  D3D12 pipeline statistics query ON vs OFF",    400,  RunPipelineStats},
+    {"pipeline-stats", "12  D3D12 pipeline statistics query ON vs OFF",    1500, RunPipelineStats},
     {"occlusion",      "13  D3D12 occlusion queries ON vs OFF (PR #806)",  128,  RunOcclusion},
     {"late-samplers",  "14  Static vs late-mutated samplers (PR #832)",    128,  RunLateSamplers},
     {"draw-views",     "15  Mass SRV creation overhead",                   2000, RunDrawViews},
@@ -1134,7 +1213,7 @@ int main(int argc, char **argv) {
     }
     if (st.rerun) {
       if (st.delta != 0) {
-        UINT base = opt.count ? opt.count : 128u;
+        UINT base = opt.count ? opt.count : chosen->default_count;
         opt.count = st.delta > 0 ? std::min(base * 2, 8192u) : std::max(base / 2, 16u);
         st.delta = 0;
       }
