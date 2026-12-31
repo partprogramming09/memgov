@@ -53,7 +53,7 @@ Probes: `mem_reset`, `offer_texture`, `offer_buffer`, `destroy11`, `destroy12`, 
 | `peak_mb`, `mb_every_10s` | memory of the game: highest, and one reading every 10 s, which can miss a short peak |
 | `exact_peak_mb` | highest memory macOS itself noted for the game: no peak is missed, and loading counts too |
 | `wired_peak_mb` | the most in use at once that cannot be compressed or swapped: in a game, almost all of it is what the GPU is using. Read every so often, so it can miss a peak. It is not a leak detector: it drops when the GPU rests |
-| `memory_breakdown` | end-of-session snapshot from macOS `footprint` (`total_mb`, `own_mb`, `graphics_mb`, `other_mb`), taken once after frame counting stops so it never pauses the game; `null` if unavailable |
+| `memory_breakdown` | end-of-session snapshot from macOS `footprint` (`total_mb`, `own_mb`, `graphics_mb`, `other_mb`), taken once when measurement ends while the game process is still alive (timeout or interruption) so it never pauses the game; `null` if unavailable or if the game already exited on its own |
 | `raw_readings` | basename of the companion `.raw.json.gz` file with `frames_ms` and `samples` saved next to the report, so rules can be re-run without playing again; `null` if not saved |
 | `mac_decompressed_mb` | memory the whole Mac had to unpack during the session. A lot of it means the Mac was short of RAM even with no swap; it cannot be matched to one stutter |
 | `mac_gpu_limit_mb` | limit of graphics memory set by hand; 0 is the one macOS brings |
@@ -79,6 +79,20 @@ Only when the wrapper could be read:
 | `unknown_size` | pieces whose size is unknown: the MB fall short |
 | `offered`, `reclaimed`, `evicted`, `made_resident` | pieces lent, asked back, set aside and brought back |
 | `made_destroyed_mb_at_s` | `[second, MB made, MB destroyed]` about every 10 s: separates loading from playing |
+
+## Demo (`demos.exe --json`)
+
+The visual demos write a small JSON file when given `--json <file>`:
+
+| Field | Meaning |
+|---|---|
+| `demo` | name of the demo that ran |
+| `gpu` | adapter name reported by the layer |
+| `budget_mb` | video memory budget reported for that adapter |
+| `summary` | one-line result shown in the HUD |
+| `metrics` | numbers for that run; with `--sweep`, one `step_<count>` entry per load step |
+
+The [live dashboard](../../README.md#commands) lists these files next to exam and game reports.
 
 ## Read it from a script
 

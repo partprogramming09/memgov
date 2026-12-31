@@ -1,8 +1,13 @@
 """Tests de 0.7.1: --live en exam/observe, --under-pressure / modo stress y live_session."""
+import json
+import os
+import tempfile
+import threading
 import unittest
+import urllib.request
 from unittest import mock
 
-from memgov import exam, live, observe, verdict
+from memgov import FORMAT, exam, live, observe, verdict
 
 
 class Release071Test(unittest.TestCase):
@@ -40,6 +45,68 @@ class Release071Test(unittest.TestCase):
     def test_live_session_disabled_yields_none(self):
         with live.live_session(False) as hub:
             self.assertIsNone(hub)
+
+    def test_live_session_finish_delivers_sample_and_bundle(self):
+        import contextlib
+        import io
+        import time
+        with tempfile.TemporaryDirectory() as tmp:
+            rep = {
+                "v": FORMAT, "status": "measured", "end": "timeout", "timeout_s": 10,
+                "game": "g.exe", "layer": "mullion", "graphics_version": "0.1",
+                "wine_version": "11.0", "peak_mb": 500, "stutters": [],
+            }
+            with open(os.path.join(tmp, "a.json"), "w", encoding="utf-8") as f:
+                json.dump(rep, f)
+            captured = []
+            ready = threading.Event()
+            seen = threading.Event()
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                with live.live_session(True, tmp, port=0) as hub:
+                    line = buf.getvalue().strip()
+                    url = next(tok for tok in line.split() if tok.startswith("http://"))
+
+                    def reader():
+                        ready.set()
+                        with urllib.request.urlopen(url + "api/events", timeout=3) as r:
+                            captured.append(r.read().decode("utf-8"))
+                        seen.set()
+
+                    t = threading.Thread(target=reader, daemon=True)
+                    t.start()
+                    ready.wait(timeout=2)
+                    time.sleep(0.1)
+                    hub.publish("sample", {"at_s": 1.0, "mb": 500, "wired_mb": 200, "label": "g.exe"})
+                    hub.finish(tmp, "a.json")
+                    self.assertTrue(seen.wait(timeout=3))
+                    t.join(timeout=2)
+            body = captured[0]
+            self.assertIn("event: sample", body)
+            self.assertIn("event: done", body)
+            done_line = body.split("event: done", 1)[1].splitlines()[1]
+            payload = json.loads(done_line[6:])
+            self.assertEqual(payload["path"], "a.json")
+            self.assertEqual(payload["bundle"]["kind"], "observe")
+            self.assertEqual(len(payload["reports"]), 1)
+
+    def test_live_session_fallback_done_without_finish(self):
+        import contextlib
+        import io
+        import time
+        buf = io.StringIO()
+        captured = []
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(buf):
+            with live.live_session(True, tmp, port=0):
+                url = next(tok for tok in buf.getvalue().split() if tok.startswith("http://"))
+                t = threading.Thread(target=lambda: captured.append(
+                    urllib.request.urlopen(url + "api/events", timeout=3).read().decode("utf-8")), daemon=True)
+                t.start()
+                time.sleep(0.1)
+            t.join(timeout=2)
+        self.assertTrue(captured)
+        self.assertIn("event: done", captured[0])
+        self.assertIn("data: {}", captured[0])
 
 
 if __name__ == "__main__":

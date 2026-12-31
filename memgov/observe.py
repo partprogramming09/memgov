@@ -562,51 +562,55 @@ def main(argv=None):
     on_stop(lambda *_: stop.set())
     usage, before = Usage(), decompressed()
     try:
-        with measurement_lock(), live.live_session(a.live, a.out) as hub, tempfile.TemporaryDirectory() as tmp:
-            trace = os.path.join(tmp, "trace.jsonl")
-            asked = {**os.environ, **profile.environment(root)}
-            overrides = asked.get("WINEDLLOVERRIDES", "")
-            windows_trace = "Z:" + trace.replace("/", "\\")
-            env = {**asked, "MEMGOV_TRACE": windows_trace,
-                   "WINEDLLOVERRIDES": (overrides + ";" if overrides else "") + "dxgi=n,b"}
-            env.pop("MEMGOV_LIMIT_MB", None)
-            if a.limit_mb:
-                env["MEMGOV_LIMIT_MB"] = str(a.limit_mb)
+        with measurement_lock(), live.live_session(a.live, a.out) as hub:
+            with tempfile.TemporaryDirectory() as tmp:
+                trace = os.path.join(tmp, "trace.jsonl")
+                asked = {**os.environ, **profile.environment(root)}
+                overrides = asked.get("WINEDLLOVERRIDES", "")
+                windows_trace = "Z:" + trace.replace("/", "\\")
+                env = {**asked, "MEMGOV_TRACE": windows_trace,
+                       "WINEDLLOVERRIDES": (overrides + ";" if overrides else "") + "dxgi=n,b"}
+                env.pop("MEMGOV_LIMIT_MB", None)
+                if a.limit_mb:
+                    env["MEMGOV_LIMIT_MB"] = str(a.limit_mb)
+                try:
+                    shutil.copyfile(wrapper, placed)
+                    if a.launch:
+                        with open(settings, "x", encoding="ascii") as f:
+                            f.write(f"[memgov]\ntrace={windows_trace}\n" + (f"limit_mb={a.limit_mb}\n" if a.limit_mb else ""))
+                        samples, end, code = record_external(a.launch, exe, a.timeout, stop, usage, hub=hub)
+                    else:
+                        with temporary_prefix(root, env) as run_env:
+                            samples, end, code = record(command, run_env, exe, a.timeout, stop, usage, hub=hub)
+                finally:
+                    for path in (placed, settings):
+                        if os.path.exists(path):
+                            os.remove(path)
+                text = ""
+                if os.path.exists(trace):
+                    with open(trace, encoding="utf-8", errors="replace") as f:
+                        text = f.read()
+            after = decompressed()
+            # las páginas de un Mac con Apple Silicon son de 16 KB
+            unpacked = None if None in (before, after) else (after - before) >> 6
+            r = summarize(profile, exe, text, samples, end, code, a.timeout, a.limit_mb, usage, unpacked)
+            path = save(a.out, profile.id, r)
             try:
-                shutil.copyfile(wrapper, placed)
-                if a.launch:
-                    with open(settings, "x", encoding="ascii") as f:
-                        f.write(f"[memgov]\ntrace={windows_trace}\n" + (f"limit_mb={a.limit_mb}\n" if a.limit_mb else ""))
-                    samples, end, code = record_external(a.launch, exe, a.timeout, stop, usage, hub=hub)
-                else:
-                    with temporary_prefix(root, env) as run_env:
-                        samples, end, code = record(command, run_env, exe, a.timeout, stop, usage, hub=hub)
-            finally:
-                for path in (placed, settings):
-                    if os.path.exists(path):
-                        os.remove(path)
-            text = ""
-            if os.path.exists(trace):
-                with open(trace, encoding="utf-8", errors="replace") as f:
-                    text = f.read()
+                trace_parsed = parse(text) if text else None
+                raw_name = save_raw(path, trace_parsed.frames_ms if trace_parsed else [], samples)
+                r["raw_readings"] = raw_name
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(r, f, ensure_ascii=False, indent=1)
+            except (NotMeasured, TraceError, OSError):
+                pass
+            print(table(r) + "\n  " + tr("report: {path}", path=path))
+            if hub is not None:
+                rel = os.path.relpath(path, os.path.abspath(a.out)).replace(os.sep, "/")
+                hub.finish(a.out, rel)
     except (OSError, subprocess.SubprocessError) as e:
         # el juego no llegó a abrirse; después, un fallo al leer macOS solo deja un hueco
         print(tr("not measured: {why}", why=show(e)), file=sys.stderr)
         return 3
-    after = decompressed()
-    # las páginas de un Mac con Apple Silicon son de 16 KB
-    unpacked = None if None in (before, after) else (after - before) >> 6
-    r = summarize(profile, exe, text, samples, end, code, a.timeout, a.limit_mb, usage, unpacked)
-    path = save(a.out, profile.id, r)
-    try:
-        trace_parsed = parse(text) if text else None
-        raw_name = save_raw(path, trace_parsed.frames_ms if trace_parsed else [], samples)
-        r["raw_readings"] = raw_name
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(r, f, ensure_ascii=False, indent=1)
-    except (NotMeasured, TraceError, OSError):
-        pass
-    print(table(r) + "\n  " + tr("report: {path}", path=path))
     return 0 if r["status"] == "measured" else 3
 
 

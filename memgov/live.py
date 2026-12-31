@@ -25,8 +25,10 @@ class LiveHub:
 
     def __init__(self):
         self._lock = threading.Lock()
+        self._drained = threading.Condition(self._lock)
         self._clients = []
         self._history = []
+        self._finished = False
 
     def subscribe(self):
         q = queue.Queue(maxsize=256)
@@ -44,10 +46,14 @@ class LiveHub:
         with self._lock:
             if q in self._clients:
                 self._clients.remove(q)
+            if not self._clients:
+                self._drained.notify_all()
 
     def publish(self, event, payload):
         item = (event, payload)
         with self._lock:
+            if event == "done":
+                self._finished = True
             self._history.append(item)
             if len(self._history) > 500:
                 self._history = self._history[-500:]
@@ -56,13 +62,43 @@ class LiveHub:
             try:
                 q.put_nowait(item)
             except queue.Full:
-                pass
+                if event == "done":
+                    try:
+                        q.get_nowait()
+                    except queue.Empty:
+                        pass
+                    try:
+                        q.put_nowait(item)
+                    except queue.Full:
+                        pass
+
+    def finish(self, results_dir, rel_path=None):
+        """Publica el evento `done` con el informe recién guardado y la lista actualizada."""
+        payload = {}
+        if rel_path:
+            payload["path"] = rel_path
+            bundle = load_report_bundle(results_dir, rel_path)
+            if bundle is not None:
+                payload["bundle"] = bundle
+        payload["reports"] = list_reports(results_dir)
+        self.publish("done", payload)
+
+    def wait_drained(self, timeout=1.0):
+        """Espera brevemente a que los clientes SSE reciban `done` y cierren la conexión."""
+        deadline = time.monotonic() + timeout
+        with self._drained:
+            while self._clients:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return False
+                self._drained.wait(timeout=left)
+            return True
 
 
 def _classify_report(data):
     if not isinstance(data, dict):
         return None
-    if "probes" in data and "answers" in data:
+    if isinstance(data.get("probes"), dict):
         return "exam"
     if "stutters" in data and "status" in data:
         return "observe"
@@ -72,9 +108,10 @@ def _classify_report(data):
 
 
 def _summarize_entry(rel_path, data, kind):
-    layer = data.get("layer") if isinstance(data.get("layer"), dict) else {}
-    layer_id = layer.get("id") or data.get("layer_id") or ""
-    layer_ver = layer.get("graphics_version") or ""
+    raw_layer = data.get("layer")
+    layer = raw_layer if isinstance(raw_layer, dict) else {}
+    layer_id = layer.get("id") or (raw_layer if isinstance(raw_layer, str) else "") or data.get("layer_id") or ""
+    layer_ver = layer.get("graphics_version") or data.get("graphics_version") or ""
     entry = {
         "path": rel_path,
         "kind": kind,
@@ -85,9 +122,9 @@ def _summarize_entry(rel_path, data, kind):
         "date": data.get("date", ""),
     }
     if kind == "exam":
-        answers = data.get("answers", {})
+        source = data.get("probes") if isinstance(data.get("probes"), dict) else data.get("answers", {})
         counts = {"passes": 0, "improvable": 0, "breaks": 0, "other": 0}
-        for ans in answers.values():
+        for ans in source.values():
             v = ans.get("verdict") if isinstance(ans, dict) else ""
             if v in counts:
                 counts[v] += 1
@@ -153,6 +190,26 @@ def _downsample(items, limit=MAX_SERIES_POINTS):
     return [items[int(i * step)] for i in range(limit)]
 
 
+def _normalize_samples(samples):
+    """Filas de `observe.save_raw` (listas) u objetos antiguos → puntos con `t_s`, `mb` y `wired_mb`."""
+    usable = [s for s in samples if s is not None]
+    if not usable:
+        return []
+    first = usable[0][0] if isinstance(usable[0], (list, tuple)) and len(usable[0]) >= 5 else None
+    if first is None:
+        first = usable[0].get("at_ms", 0) if isinstance(usable[0], dict) else 0
+    points = []
+    for s in usable:
+        if isinstance(s, (list, tuple)):
+            if len(s) < 5:
+                continue
+            points.append({"t_s": round((s[0] - first) / 1000.0, 3), "mb": s[4] or 0, "wired_mb": 0})
+        elif isinstance(s, dict):
+            points.append({"t_s": round((s.get("at_ms", first) - first) / 1000.0, 3), "mb": s.get("mb") or 0,
+                           "wired_mb": s.get("wired_mb") or 0})
+    return points
+
+
 def load_report_bundle(results_dir, rel_path):
     """Carga un informe JSON y, si existe junto a él, su serie temporal .raw.json.gz."""
     target = _safe_resolve(results_dir, rel_path)
@@ -175,9 +232,11 @@ def load_report_bundle(results_dir, rel_path):
                 with gzip.open(raw_path, "rt", encoding="utf-8") as gf:
                     raw = json.load(gf)
                 if isinstance(raw, dict) and isinstance(raw.get("samples"), list):
+                    points = _normalize_samples(raw["samples"])
                     raw_series = {
                         "count": len(raw["samples"]),
-                        "samples": _downsample(raw["samples"]),
+                        "duration_s": points[-1]["t_s"] if points else None,
+                        "samples": _downsample(points),
                     }
             except (OSError, ValueError):
                 raw_series = None
@@ -327,16 +386,18 @@ function svgLineChart(points, opts={}){
   </svg>`;
 }
 
-async function loadList(){
-  const r = await fetch("/api/reports");
-  reports = await r.json();
+function renderList(items, preferredPath=null){
+  reports = Array.isArray(items) ? items : [];
   const list = $("#report-list");
   if(!reports.length){
     list.innerHTML = '<div class="empty">No saved reports found yet.</div>';
+    $("#cmp-a").innerHTML = "";
+    $("#cmp-b").innerHTML = "";
     return;
   }
+  const chosen = preferredPath || activePath;
   list.innerHTML = reports.map(it=>`
-    <div class="item ${it.path===activePath?"active":""}" data-path="${esc(it.path)}">
+    <div class="item ${it.path===chosen?"active":""}" data-path="${esc(it.path)}">
       <div class="item-top"><span>${esc(it.layer||it.path.split("/").pop())}</span><span class="tag ${esc(it.kind)}">${esc(it.kind)}</span></div>
       <div class="item-meta">${esc(it.path)}</div>
     </div>`).join("");
@@ -345,15 +406,29 @@ async function loadList(){
   $("#cmp-a").innerHTML = opts;
   $("#cmp-b").innerHTML = opts;
   if(reports.length > 1) $("#cmp-b").selectedIndex = 1;
-  if(!activePath && reports.length) selectReport(reports[0].path);
+}
+
+async function loadList(){
+  try{
+    const r = await fetch("/api/reports");
+    const items = await r.json();
+    renderList(items);
+    if(!activePath && reports.length) selectReport(reports[0].path);
+  }catch(_){
+    $("#status-text").textContent = "Live session ended · run 'memgov live' to browse saved reports";
+  }
 }
 
 async function selectReport(path){
   activePath = path;
   document.querySelectorAll(".item").forEach(el=>el.classList.toggle("active", el.dataset.path===path));
-  const r = await fetch(`/api/report?path=${encodeURIComponent(path)}`);
-  const bundle = await r.json();
-  renderDetail(bundle);
+  try{
+    const r = await fetch(`/api/report?path=${encodeURIComponent(path)}`);
+    const bundle = await r.json();
+    renderDetail(bundle);
+  }catch(_){
+    $("#status-text").textContent = "Live session ended · run 'memgov live' to browse saved reports";
+  }
 }
 
 function renderDetail(bundle){
@@ -365,12 +440,13 @@ function renderDetail(bundle){
     const gPct = total ? Math.round((mb.graphics_mb||0)/total*100) : 0;
     const oPct = total ? Math.round((mb.own_mb||0)/total*100) : 0;
     const rPct = Math.max(0, 100 - gPct - oPct);
-    const series = bundle.raw && bundle.raw.samples ? bundle.raw.samples.map(s=>({t:(s.at_ms||0)/1000, mb:s.mb||0, wired:s.wired_mb||0})) : [];
+    const series = bundle.raw && bundle.raw.samples ? bundle.raw.samples.map(s=>({t:s.t_s ?? ((s.at_ms||0)/1000), mb:s.mb||0, wired:s.wired_mb||0})) : [];
     const stutterTs = (rep.stutters||[]).map(s=>s.at_s||0);
+    const duration = bundle.raw && bundle.raw.duration_s != null ? bundle.raw.duration_s : rep.duration_s;
     el.innerHTML = `
       <div class="kpis">
         <div class="kpi"><div class="kpi-label">Peak / Own RAM</div><div class="kpi-val">${fmtMb(mb.own_mb ?? rep.peak_mb)}</div><div class="kpi-sub">Peak total: ${fmtMb(rep.peak_mb)}</div></div>
-        <div class="kpi"><div class="kpi-label">Graphics / Wired</div><div class="kpi-val">${fmtMb(mb.graphics_mb)}</div><div class="kpi-sub">Duration: ${rep.duration_s??"—"} s</div></div>
+        <div class="kpi"><div class="kpi-label">Graphics / Wired</div><div class="kpi-val">${fmtMb(mb.graphics_mb ?? rep.wired_peak_mb)}</div><div class="kpi-sub">Duration: ${duration != null ? Math.round(duration) + " s" : "—"}</div></div>
         <div class="kpi"><div class="kpi-label">Stutters</div><div class="kpi-val">${(rep.stutters||[]).length}</div><div class="kpi-sub">Status: ${esc(rep.status)}</div></div>
       </div>
       ${mb.total_mb ? `<div class="panel">
@@ -397,11 +473,14 @@ function renderDetail(bundle){
         </tbody></table>` : '<div class="empty">No stutters recorded.</div>'}
       </div>`;
   } else if(bundle.kind === "exam"){
-    const answers = rep.answers || {};
+    const answers = rep.probes || rep.answers || {};
     const keys = Object.keys(answers);
-    const pass = keys.filter(k=>answers[k].verdict==="passes").length;
-    const imp = keys.filter(k=>answers[k].verdict==="improvable").length;
-    const brk = keys.filter(k=>answers[k].verdict==="breaks").length;
+    const pass = keys.filter(k=>(answers[k]||{}).verdict==="passes").length;
+    const imp = keys.filter(k=>(answers[k]||{}).verdict==="improvable").length;
+    const brk = keys.filter(k=>(answers[k]||{}).verdict==="breaks").length;
+    const layerObj = rep.layer && typeof rep.layer === "object" ? rep.layer : {};
+    const layerId = layerObj.id || (typeof rep.layer === "string" ? rep.layer : "");
+    const layerVer = rep.graphics_version || layerObj.graphics_version || "";
     el.innerHTML = `
       <div class="kpis">
         <div class="kpi"><div class="kpi-label">Passes</div><div class="kpi-val" style="color:var(--green)">${pass}</div><div class="kpi-sub">of ${keys.length} probes</div></div>
@@ -409,12 +488,12 @@ function renderDetail(bundle){
         <div class="kpi"><div class="kpi-label">Breaks</div><div class="kpi-val" style="color:var(--red)">${brk}</div><div class="kpi-sub">${esc(rep.arch||"")} · memgov ${esc(rep.memgov||"")}</div></div>
       </div>
       <div class="panel">
-        <div class="section-title"><span>Exam Verdicts</span><span class="sub">${esc((rep.layer||{}).id||"")} ${esc((rep.layer||{}).graphics_version||"")}</span></div>
+        <div class="section-title"><span>Exam Verdicts</span><span class="sub">${esc(layerId)} ${esc(layerVer)}</span></div>
         <table><thead><tr><th>Probe</th><th>Verdict</th><th>Details</th></tr></thead><tbody>
           ${keys.map(k=>{
-            const a = answers[k];
+            const a = answers[k] || {};
             const cls = ["passes","improvable","breaks"].includes(a.verdict) ? a.verdict : "other";
-            return `<tr><td><strong>${esc(k)}</strong></td><td><span class="pill ${cls}">${esc(a.verdict)}</span></td><td>${esc(a.why||"")}</td></tr>`;
+            return `<tr><td><strong>${esc(k)}</strong></td><td><span class="pill ${cls}">${esc(a.verdict)}</span></td><td>${esc(a.reason||a.why||"")}</td></tr>`;
           }).join("")}
         </tbody></table>
       </div>`;
@@ -426,36 +505,62 @@ function renderDetail(bundle){
 $("#cmp-run").onclick = async () => {
   const a = $("#cmp-a").value, b = $("#cmp-b").value;
   if(!a || !b) return;
-  const r = await fetch(`/api/compare?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`);
-  const d = await r.json();
-  if(d.error){ $("#cmp-out").textContent = d.error; return; }
-  if(d.kind === "observe"){
-    const res = d.result;
-    const valsA = res.signal === "own_mb" ? res.own_before_mb : res.before_mb;
-    const valsB = res.signal === "own_mb" ? res.own_after_mb : res.after_mb;
-    const aMb = (valsA||[])[0], bMb = (valsB||[])[0];
-    const pct = res.change != null ? `${(res.change*100).toFixed(1)}%` : "";
-    $("#cmp-out").innerHTML = `<strong>${esc(res.verdict)}</strong> · signal: <code>${esc(res.signal)}</code> · A: ${fmtMb(aMb)} → B: ${fmtMb(bMb)} (${pct})`;
-  } else if(d.kind === "exam"){
-    const rows = (d.changes||[]).map(c=>`<li><strong>${esc(c.probe)}</strong>: ${esc(c.was)} → ${esc(c.now)} (${esc(c.direction)})</li>`).join("");
-    $("#cmp-out").innerHTML = rows ? `<ul>${rows}</ul>` : "No verdict changes between A and B.";
+  try{
+    const r = await fetch(`/api/compare?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`);
+    const d = await r.json();
+    if(d.error){ $("#cmp-out").textContent = d.error; return; }
+    if(d.kind === "observe"){
+      const res = d.result;
+      const valsA = res.signal === "own_mb" ? res.own_before_mb : res.before_mb;
+      const valsB = res.signal === "own_mb" ? res.own_after_mb : res.after_mb;
+      const aMb = (valsA||[])[0], bMb = (valsB||[])[0];
+      const pct = res.change != null ? `${(res.change*100).toFixed(1)}%` : "";
+      $("#cmp-out").innerHTML = `<strong>${esc(res.verdict)}</strong> · signal: <code>${esc(res.signal)}</code> · A: ${fmtMb(aMb)} → B: ${fmtMb(bMb)} (${pct})`;
+    } else if(d.kind === "exam"){
+      const rows = (d.changes||[]).map(c=>`<li><strong>${esc(c.probe)}</strong>: ${esc(c.was)} → ${esc(c.now)} (${esc(c.direction)})</li>`).join("");
+      $("#cmp-out").innerHTML = rows ? `<ul>${rows}</ul>` : "No verdict changes between A and B.";
+    }
+  }catch(_){
+    $("#cmp-out").textContent = "Live session ended · run 'memgov live' to browse saved reports";
   }
 };
 $("#refresh-btn").onclick = loadList;
 
 function connectSSE(){
+  let finished = false;
   const es = new EventSource("/api/events");
-  es.onopen = () => { $("#dot").classList.remove("idle"); $("#status-text").textContent = "Connected (SSE)"; };
-  es.onerror = () => { $("#dot").classList.add("idle"); $("#status-text").textContent = "Reconnecting…"; };
+  es.onopen = () => { if(finished) return; $("#dot").classList.remove("idle"); $("#status-text").textContent = "Connected (SSE)"; };
+  es.onerror = () => { if(finished) return; $("#dot").classList.add("idle"); $("#status-text").textContent = "Reconnecting…"; };
   es.addEventListener("sample", e => {
     const d = JSON.parse(e.data);
-    livePoints.push({t: d.at_s || livePoints.length, mb: d.mb || 0, wired: d.wired_mb || 0});
+    livePoints.push({t: d.at_s ?? livePoints.length, mb: d.mb || 0, wired: d.wired_mb || 0});
     if(livePoints.length > 600) livePoints.shift();
     $("#live-banner").style.display = "block";
     $("#live-meta").textContent = `${Math.round(d.mb||0)} MB · ${d.label||""}`;
     $("#live-chart").innerHTML = svgLineChart(livePoints);
   });
-  es.addEventListener("done", () => loadList());
+  es.addEventListener("done", e => {
+    finished = true;
+    es.close();
+    $("#dot").classList.remove("idle");
+    $("#status-text").textContent = "Finished";
+    const meta = $("#live-meta");
+    if(meta && meta.textContent && !meta.textContent.includes("Finished")) meta.textContent += " · Finished";
+    let d = {};
+    try{ d = JSON.parse(e.data || "{}"); }catch(_){}
+    if(Array.isArray(d.reports)){
+      renderList(d.reports, d.path || null);
+    }else{
+      loadList();
+    }
+    if(d.bundle){
+      activePath = d.path || d.bundle.path || activePath;
+      document.querySelectorAll(".item").forEach(el=>el.classList.toggle("active", el.dataset.path===activePath));
+      renderDetail(d.bundle);
+    }else if(d.path){
+      selectReport(d.path);
+    }
+  });
 }
 
 loadList();
@@ -524,23 +629,35 @@ def make_handler(results_dir, hub):
                             ev, payload = q.get(timeout=15)
                             chunk = f"event: {ev}\ndata: {json.dumps(payload)}\n\n".encode("utf-8")
                         except queue.Empty:
-                            chunk = b": ping\n\n"
+                            ev, chunk = None, b": ping\n\n"
                         self.wfile.write(chunk)
                         self.wfile.flush()
+                        if ev == "done":
+                            break
                 except (BrokenPipeError, ConnectionResetError, OSError):
                     pass
                 finally:
                     hub.unsubscribe(q)
+                    self.close_connection = True
                 return
             self._send_json({"error": "not found"}, HTTPStatus.NOT_FOUND)
 
     return Handler
 
 
+class _SilentThreadingHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError)):
+            return
+        super().handle_error(request, client_address)
+
+
 def start_server(results_dir="results", host="127.0.0.1", port=DEFAULT_PORT, hub=None):
     hub = hub or LiveHub()
-    server = ThreadingHTTPServer((host, port), make_handler(results_dir, hub))
-    server.daemon_threads = True
+    server = _SilentThreadingHTTPServer((host, port), make_handler(results_dir, hub))
     return server, hub
 
 
@@ -562,7 +679,9 @@ def live_session(enabled, results_dir="results", port=DEFAULT_PORT):
     try:
         yield hub
     finally:
-        hub.publish("done", {})
+        if not hub._finished:
+            hub.publish("done", {})
+        hub.wait_drained(timeout=1.0)
         server.shutdown()
         server.server_close()
 

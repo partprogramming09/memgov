@@ -36,13 +36,14 @@ Then ask in your own words, and say where the layer is installed: *"Is this Mac 
 |---|---|---|
 | `layers` | lists the cards memgov brings | nothing |
 | `doctor` | says whether the Mac is ready, and what is missing | about 20 s |
-| `exam` | examines a layer without a game; with `baseline`, only whether it got worse | about 12 minutes, or one or two with a single probe |
-| `observe` | opens a game and measures it while you play | what you say |
+| `exam` | examines a layer without a game. Accepts `mode` (`deterministic`, `quick`, `daily`, `precise`, `stress`), `group`, `dx`, `runs`, `probes`, `size_mb`, `seed`, `timeout`, `baseline`, `allow_diff` and `under_pressure`. With `baseline`, tells only whether it got worse | about 1–16 minutes depending on mode, or less with a single probe |
+| `observe` | opens a game and measures it while you play. `seconds`, `limit_mb`, optional `prefix`; each run creates its own temporary prefix unless `prefix` is given | what you say |
 | `job` | says how a measurement is going, gives its result or cancels it | up to 50 s |
-| `release`, `compare` | read reports of `observe` | nothing |
-| `exam_compare` | compares two saved `exam` reports without running any probe | nothing |
+| `release` | reads reports of `observe`: does the game release memory while played? | nothing |
+| `compare` | reads reports of `observe`: `base` vs `limited`, or `before` vs `after` | nothing |
+| `exam_compare` | compares two saved `exam` reports (`baseline`, `current`, optional `allow_diff`) without running any probe | nothing |
 
-Measurements run in the background, one at a time, because two at once would spoil each other. The words and the reports are the same as in the [command line](use-in-your-project.md).
+Measurements run in the background, one at a time, because two at once would spoil each other. Diagnostics and visual checks (`memgov live`, `demos.exe`) are not MCP tools: run them from the [command line](use-in-your-project.md). The words and the reports are the same as in the command line.
 
 ## What it touches
 

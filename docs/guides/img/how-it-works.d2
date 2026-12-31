@@ -11,9 +11,12 @@ inside: "Inside the translation layer" {
 }
 judge: "Judge\npure function"
 report: "Report\nJSON and table" {shape: page}
+dashboard: "Live dashboard\nlocal web, optional" {shape: page}
 runner -> inside.program: launches
 runner -> mac: reads from outside
 mac -> judge: "what was used"
 inside.program -> judge: "what was answered"
 inside.wrapper -> judge: "frames, pieces"
 judge -> report
+runner -> dashboard: "live readings (--live)"
+report -> dashboard: "saved reports"

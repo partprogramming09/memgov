@@ -62,6 +62,30 @@ From worst to best: breaks a promise, not implemented, legal but keeps the memor
 examples/check-layer.sh my-layer.json /path/to/build baseline.json
 ```
 
+### Pick how long an exam takes
+
+Without `--mode` or `--runs`, `memgov exam` runs 3 repetitions of every probe the card supports. The modes choose a shorter or stricter set:
+
+| Mode | Runs | Probes | Time | Use it for |
+|---|---|---|---|---|
+| `deterministic` | 1 | limits and correctness | 1–2 min | a fast sanity check |
+| `quick` | 1 | all except leaks | 2–4 min | iterating on a change |
+| `daily` | 3, with early stop if repetitions disagree | all except leaks | 5–7 min | day-to-day regression checks |
+| `precise` | 5 | all | 12–16 min | deciding, or saving a baseline |
+| `stress` | 1 | memory-reserve probes (`record12`, `indirect12`, `evict12`, `destroy12`, `budget`) | depends on the layer | whether reserves are released under RAM pressure |
+
+`--runs N` overrides the repetitions, `--probe NAME` (repeatable) runs only those probes, `--group` picks one or more areas (`limits`, `memory`, `leaks`, `correctness`), and `--dx 11|12` picks a Direct3D version.
+
+New options for checks and long sessions:
+
+- **`--compare BEFORE AFTER`** compares two saved exam reports without running probes and lists the verdict changes.
+- **`--allow-diff`** lets a baseline with a different memgov, macOS or Wine version be compared, printing a warning. Use it only for an indicative comparison.
+- **`--under-pressure`** holds bounded background RAM pressure (at most 1/4 of RAM, capped at 2 GB) while measuring and releases it at the end. The report marks `under_pressure: true`. `--mode stress` turns it on and selects the reserve probes.
+- **`--live`** starts the local web dashboard automatically and streams RAM and wired readings over SSE while the exam runs. It runs outside Wine and does not take GPU time from the layer.
+- **Temporary Wine prefix and lock.** If `WINEPREFIX` is not set and the layer has `bin/wine` and `bin/wineserver`, `exam` creates a temporary prefix and removes it at the end. A global lock stops two memgov measurements from running at the same time.
+- **`memgov clean`** finds orphan `doctor` caches, stale temporary Wine prefixes and, with `--screenshots`, discarded PNGs. Without `--yes` it only shows what it would remove. It never deletes `.json` reports.
+- **Baselines with new probes.** A baseline saved before 0.7.0 does not contain `record12`, `indirect12` or `pipelines12`; save a new one after upgrading, or compare with `--allow-diff` for an indicative result.
+
 Good to know:
 
 - **Same Mac.** Baselines are refused if the chip, the RAM, or the version of macOS, Wine or memgov changed. Take a new one then. So is a baseline of another layer: `--compare` is for that.
@@ -69,8 +93,8 @@ Good to know:
 - **Continuous integration** needs a Mac of your own with the layer. Virtual machines of hosted services have not been tested.
 - **32 bits is another path.** Older games run through the 32-bit part of the layer. If your card lists `i386` in `arch`, `--arch i386` examines that part, with a baseline of its own.
 - **ARM64 is another one.** If your Wine runs ARM64 programs of Windows, list `aarch64` in `arch` and use `--arch aarch64`. `observe` picks the right `dxgi.dll` by itself; an ARM64EC game uses the `x86_64` one.
-- For a quick look while you work: `--probe destroy11 --runs 1`. Decide with 5 runs, the default.
-- Do not run other heavy programs meanwhile. If the Mac runs short of memory, the result is inconclusive.
+- For a quick look while you work: `--mode deterministic`, or `--probe destroy11 --runs 1`. Decide with `--mode precise` (5 runs) or an explicit `--runs 5`; fewer than 3 runs is only a hint.
+- Do not run other heavy programs meanwhile. If the Mac runs short of memory, the result is inconclusive (unless you are deliberately testing that with `--under-pressure`).
 
 ## 3. From the verdict to your code
 
@@ -122,6 +146,29 @@ memgov release --from-s 60 results/<report>.json
 | `does not coincide` | it did not: look at shaders or files |
 | `inconclusive` | swap was so frequent that a coincidence proves nothing, or readings are missing |
 
+Each stutter also carries an optional `cause` (`swap`, `disk`, `cpu` or `waiting`) so pauses that do not come from swap can be told apart. At the end, after frame counting stops, `observe` takes one macOS `footprint` snapshot (`memory_breakdown`: `own_mb`, `graphics_mb`, `other_mb`, `total_mb`) without pausing the game, and writes the raw time series next to the report as `.raw.json.gz` (for example `<report>.raw.json.gz`) so you can re-run rules without playing again. Add `--live` to stream RAM and wired readings to the dashboard while you play.
+
+To compare two builds or two layers instead of a memory limit, keep one report of each and run:
+
+```sh
+memgov compare --before old.json --after new.json
+```
+
+`compare` uses the `footprint` breakdown (`own_mb`) when both reports have it. `memgov auto --root-b /path/to/other-build --target-b other-layer.json` does the same while playing a route; `--in-place` leaves the game window where it is, so it also works while the Mac is locked.
+
+To browse saved reports, timelines, memory breakdowns and A vs B comparisons:
+
+```sh
+memgov live --open          # serves http://127.0.0.1:8765/ and opens the browser
+```
+
+`exam --live` and `observe --live` start the same dashboard for you and print its local URL. The dashboard is plain Python HTTP + SSE, runs outside Wine, and does not add GPU work or change timings. Clean up leftovers when a session is over:
+
+```sh
+memgov clean                 # dry run: lists orphan caches, stale prefixes and sizes
+memgov clean --yes --screenshots
+```
+
 | `release` says | It means |
 |---|---|
 | `barely releases` | the game destroyed less than 10 % of what it holds: releasing faster in the layer would not help it |
@@ -144,11 +191,53 @@ To see whether a game adapts to a smaller Mac, measure it twice, the second time
 | `practice_game.exe d3d11 keep 60` | `release --from-s 15` says `barely releases` |
 | `practice_game.exe d3d11 stream 60` | `release --from-s 15` says `releases` |
 
-To check the exam itself, `python3 probes/check_exam.py --target <card> --root <installation>` runs it with 56 planted cases: layers that lie, change one pixel, never release or refuse, which must be noticed, and odd but healthy ones, which must not be blamed. It takes about 8 minutes and ends with `50 of 50 as expected`; a layer without DirectX 12 has fewer.
+To check the exam itself, `python3 probes/check_exam.py --target <card> --root <installation>` runs it with 58 planted cases: layers that lie, change one pixel, never release or refuse, which must be noticed, and odd but healthy ones, which must not be blamed. With DirectX 12 it takes about 8 minutes and ends with `58 of 58 as expected`; a layer without DirectX 12 has fewer cases. `--plant <fault>` runs only the cases with that fault.
 
 ### See a limit with your own eyes
 
-`gallery.exe` draws what the exam counts, one tile per thing asked for at once: whole and light, right; small and orange, wrong without an error; grey, refused by the layer. An orange frame means no answer, with a light centre if the content was still there; a light frame, lost and told, which is legal. It is for looking, not for judging: it gives no verdict.
+`demos.exe` is the unified visual catalog: 18 interactive demos in one executable (also built as `demos32.exe` and `demosarm64.exe`) with no external libraries. Each demo draws an HUD inside the window and inside the saved `.bmp`: GPU and API name, timing/GPU data, a readable legend, the current knobs, and a 5×7 bitmap font drawn without extra libraries. They are for looking, not for judging: they give no verdict.
+
+```sh
+demos.exe --list
+demos.exe samplers --seconds 10 --save samplers.bmp --json samplers.json
+demos.exe draw-views --count 2000 --sweep --save sweep.bmp --json sweep.json
+```
+
+| Option | Does |
+|---|---|
+| `--list` | lists the 18 demos |
+| `--count N` | sets the load (default: each demo's own) |
+| `--size-mb N` | sets a buffer or texture size for demos that use one |
+| `--seconds N` | closes the window after N seconds |
+| `--toggle` / `Space` | turns the demo's alternate feature on or off |
+| `--sweep` / `W` | runs a 5-step escalating load sweep (25 %, 50 %, 100 %, 150 %, 200 %), auto-scales it, draws the scaling curve in the HUD and exports every `step_<count>` in `--json` |
+| `--save FILE.bmp` / `S` | saves the current picture with the HUD |
+| `--json FILE.json` | writes the metrics (see the [report format](report-format.md)) |
+
+Keyboard knobs in the window: `+`/`-` change the load, `Space` toggles the alternate mode, `W` runs the sweep, `R` reruns, `S` saves the picture and JSON, `Esc` quits.
+
+| # | Demo | What it shows | Knob / sweep |
+|---|---|---|---|
+| 01 | `samplers` | 2048 Direct3D 12 samplers; on an M1 or M2 the lower half reads wrong past 1024 | samplers count |
+| 02 | `times` | 40 GPU timestamp query heaps; refused or blank times and layers losing graphics | heap count |
+| 03 | `levels` | memory while levels change four times | load, size |
+| 04 | `shaders` | distinct compute shaders per lap | shaders per lap |
+| 05 | `leaks` | repeated small buffer create/destroy cycles | cycles per lap |
+| 06 | `lent` | DX11 textures lent and asked back (Offer/Reclaim) | texture count |
+| 07 | `lists` | long Direct3D 12 command lists (`Dispatch`) | calls per list |
+| 08 | `indirect` | `ExecuteIndirect` with a large `MaxCommandCount` | draws |
+| 09 | `pipelines` | graphics PSOs with input layouts, the Monster Hunter Rise PR #833 failure | PSO count |
+| 10 | `shader-cache` | cold versus warm shader cache pass, timing and disk | unique vs repeated |
+| 11 | `practice-live` | a controlled live texture pool scene with RAM/wired/FPS readings | pool size, keep/levels/stream |
+| 12 | `pipeline-stats` | Direct3D 12 pipeline statistics queries on vs off | draws per frame, toggle |
+| 13 | `occlusion` | occlusion queries on vs off | queries per frame |
+| 14 | `late-samplers` | static vs late-mutated samplers | samplers per frame |
+| 15 | `draw-views` | mass SRV creation overhead | SRVs per lap |
+| 16 | `barriers` | compute-to-read UAV barrier coherency | load |
+| 17 | `srgb-depth` | linear vs sRGB 2K copy overhead | load |
+| 18 | `border-color` | sampler BORDER address mode colour, DX11 vs DX12 | colour, API |
+
+Memory can only be read from outside a program, so the original gallery also has Python launchers. `gallery.exe` draws what the exam counts, one tile per thing asked for at once: whole and light, right; small and orange, wrong without an error; grey, refused by the layer. An orange frame means no answer, with a light centre if the content was still there; a light frame, lost and told, which is legal.
 
 | Example | Tiles | What a limit looks like |
 |---|---|---|
@@ -158,7 +247,7 @@ To check the exam itself, `python3 probes/check_exam.py --target <card> --root <
 
 Add seconds to close it by itself, and a file to keep the picture: `gallery.exe samplers 10 picture.bmp`.
 
-Memory can only be read from outside a program, so five more examples start from Python. It runs a probe of the exam and a second window draws each reading:
+Five more original examples start from Python. They run a probe of the exam and a second window draws each reading:
 
 ```sh
 WINEPREFIX=/path/to/a/prefix python3 probes/gallery.py levels --target <card> --root <installation>

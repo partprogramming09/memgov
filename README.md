@@ -71,9 +71,13 @@ Read it like this: when the game destroys textures, this layer gives the memory 
 | `memgov compare` | Does the game use less memory when told there is less? | two reports or more |
 | `memgov release` | Does the game release memory while playing, leaving loading out? | a report |
 | `memgov auto` | The same as `compare`, playing a recorded route by itself | yes, and `sidescreen` |
-| `memgov clean` | Removes leftover caches, temporary Wine prefixes and discarded screenshots | no |
-| `memgov live` | Opens a local web dashboard to inspect reports, timelines and A vs B comparisons | no |
+| `memgov clean` | Removes leftover caches, temporary Wine prefixes and discarded screenshots. Dry run unless you add `--yes` | no |
+| `memgov live` | Opens a local web dashboard to inspect reports, timelines and A vs B comparisons; add `--open` for the browser | no |
 | `memgov mcp` | Lets an AI agent use the ones above, except `auto` | no |
+
+For day-to-day work, `memgov exam` has execution modes: `deterministic` and `quick` for fast checks, `daily` (3 runs, stops early if repetitions disagree), `precise` (5 runs), and opt-in `stress` (1 run of memory-reserve probes under bounded RAM pressure). `--group` picks an area (`limits`, `memory`, `leaks`, `correctness`), `--dx 11|12` picks a Direct3D version, `--under-pressure` holds at most 1/4 of RAM (capped at 2 GB) while measuring, and `--live` on `exam` or `observe` streams readings to the dashboard as they happen.
+
+`demos.exe` (also built as `demos32.exe` and `demosarm64.exe`) opens 18 visual demos with an HUD baked into the saved picture, keyboard knobs, `--sweep` scaling curves and `--json` output. `demos.exe --list` shows them; [use it in your project](docs/guides/use-in-your-project.md#5-practice-programs) explains each one.
 
 `sidescreen` is a separate tool that presses the keys and looks at the screen. It is not published yet: without it, play the route by hand twice and use `memgov compare`.
 

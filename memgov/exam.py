@@ -444,30 +444,34 @@ def examine(argv):
     except OSError as e:
         p.error(f"--out: {show(e)}")
     print(f"{profile.id}: " + tr("{n} probes × {runs}, seed {seed}", n=len(probes), runs=runs, seed=seed), flush=True)
-    try:
-        with measurement_lock(), live.live_session(a.live, a.out) as hub, memory_pressure(under_pressure, mac["ram_mb"]), temporary_prefix(root, dict(os.environ)) as run_env:
-            old_prefix = os.environ.get("WINEPREFIX")
-            if "WINEPREFIX" in run_env and run_env["WINEPREFIX"] != old_prefix:
-                os.environ["WINEPREFIX"] = run_env["WINEPREFIX"]
-            try:
-                results = exam(profile, root, program(a.arch), probes, runs, a.size_mb, seed, a.timeout, stop, mac["ram_mb"],
-                               lambda text: print(text, flush=True), stop_early=stop_early, hub=hub)
-            finally:
-                if old_prefix is None:
-                    os.environ.pop("WINEPREFIX", None)
-                else:
-                    os.environ["WINEPREFIX"] = old_prefix
-    except (OSError, subprocess.SubprocessError) as e:
-        p.error(show(e))
     ours = os.path.join(os.path.dirname(os.path.dirname(EXAM)), "layers", os.path.basename(a.target))
     card = f"layers/{os.path.basename(a.target)}" if os.path.realpath(a.target) == os.path.realpath(ours) else "<card>"
     arch = "" if a.arch == "x86_64" else f"--arch {a.arch} "
-    for name, r in results.items():
-        r["repeat"] = (f"python3 -m memgov.exam --target {card} --root <installation> "
-                       f"{arch}--probe {name} --runs {runs} --size-mb {a.size_mb} --timeout {a.timeout} --seed {seed}")
-    report = {**header, "wine_reported": wine_reported(results), "interrupted": stop.is_set(), "probes": results}
-    path = save(a.out, profile.id, report)
-    print(table(report) + "\n  " + tr("report: {path}", path=path))
+    try:
+        with measurement_lock(), live.live_session(a.live, a.out) as hub:
+            with memory_pressure(under_pressure, mac["ram_mb"]), temporary_prefix(root, dict(os.environ)) as run_env:
+                old_prefix = os.environ.get("WINEPREFIX")
+                if "WINEPREFIX" in run_env and run_env["WINEPREFIX"] != old_prefix:
+                    os.environ["WINEPREFIX"] = run_env["WINEPREFIX"]
+                try:
+                    results = exam(profile, root, program(a.arch), probes, runs, a.size_mb, seed, a.timeout, stop, mac["ram_mb"],
+                                   lambda text: print(text, flush=True), stop_early=stop_early, hub=hub)
+                finally:
+                    if old_prefix is None:
+                        os.environ.pop("WINEPREFIX", None)
+                    else:
+                        os.environ["WINEPREFIX"] = old_prefix
+            for name, r in results.items():
+                r["repeat"] = (f"python3 -m memgov.exam --target {card} --root <installation> "
+                               f"{arch}--probe {name} --runs {runs} --size-mb {a.size_mb} --timeout {a.timeout} --seed {seed}")
+            report = {**header, "wine_reported": wine_reported(results), "interrupted": stop.is_set(), "probes": results}
+            path = save(a.out, profile.id, report)
+            print(table(report) + "\n  " + tr("report: {path}", path=path))
+            if hub is not None:
+                rel = os.path.relpath(path, os.path.abspath(a.out)).replace(os.sep, "/")
+                hub.finish(a.out, rel)
+    except (OSError, subprocess.SubprocessError) as e:
+        p.error(show(e))
     if base is None:
         return exit_code([r["verdict"] for r in results.values()])
     try:

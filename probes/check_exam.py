@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 from memgov import exam, macos  # noqa: E402
-from memgov.observe import on_stop  # noqa: E402
+from memgov.observe import on_stop, temporary_prefix  # noqa: E402
 from memgov.profile import load  # noqa: E402
 
 BLAME, FINE = ("breaks",), ("passes", "improvable")
@@ -62,8 +62,18 @@ def main():
     cases = [c for c in CASES if c[0] in exam.offered(layer.api) and a.plant in (None, c[1])]
     if not cases:
         p.error("no case has that fault")
-    with ThreadPoolExecutor(exam.AT_ONCE) as pool:
-        good = sum(pool.map(one, cases))
+    with temporary_prefix(os.path.abspath(a.root), dict(os.environ)) as run_env:
+        old_prefix = os.environ.get("WINEPREFIX")
+        if "WINEPREFIX" in run_env and run_env["WINEPREFIX"] != old_prefix:
+            os.environ["WINEPREFIX"] = run_env["WINEPREFIX"]
+        try:
+            with ThreadPoolExecutor(exam.AT_ONCE) as pool:
+                good = sum(pool.map(one, cases))
+        finally:
+            if old_prefix is None:
+                os.environ.pop("WINEPREFIX", None)
+            else:
+                os.environ["WINEPREFIX"] = old_prefix
     print(f"{good} of {len(cases)} as expected")
     return 0 if good == len(cases) else 1
 
