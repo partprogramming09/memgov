@@ -80,6 +80,7 @@ TOOLS = {
               "timeout": whole("seconds before cutting off a stuck probe (default 90)", 10, 1800),
               "baseline": text("path of an earlier report of this same Mac and layer: tells only whether something got worse since"),
               "allow_diff": {"type": "boolean", "description": "allow minor version/macOS/RAM differences when comparing against baseline"},
+              "under_pressure": {"type": "boolean", "description": "hold bounded RAM pressure in the background to test whether the layer releases reserves"},
               "out": OUT, "wait_s": WAIT}, ("card", "root"), False),
     "observe": ("Opens a game and says whether its stutters coincide with reads from swap, and how much graphics memory it creates and destroys. Somebody has to play meanwhile. "
                 "Ask the user first; never with anti-cheat games.",
@@ -267,6 +268,8 @@ class Server:
             options.append(f"--baseline={existing('baseline', a['baseline'])}")
         if a.get("allow_diff"):
             options.append("--allow-diff")
+        if a.get("under_pressure"):
+            options.append("--under-pressure")
         options.append(out_folder(a, "results/exam"))
         return self.measure("baseline" if "baseline" in a else "exam", a, ["exam", *options], root)
 

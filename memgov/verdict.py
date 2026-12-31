@@ -20,6 +20,7 @@ MODES = {
     "quick": (1, {p for p, g in GROUPS.items() if g != "leaks"}, False),
     "daily": (3, {p for p, g in GROUPS.items() if g != "leaks"}, True),
     "precise": (5, set(PROBES), False),
+    "stress": (1, {"record12", "indirect12", "evict12", "destroy12", "budget"}, False),
 }
 
 

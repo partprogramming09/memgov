@@ -1,5 +1,6 @@
 """Panel web local en vivo (sin paquetes externos) para ver exámenes, sesiones y comparaciones A vs B."""
 import argparse
+import contextlib
 import gzip
 import json
 import os
@@ -541,6 +542,29 @@ def start_server(results_dir="results", host="127.0.0.1", port=DEFAULT_PORT, hub
     server = ThreadingHTTPServer((host, port), make_handler(results_dir, hub))
     server.daemon_threads = True
     return server, hub
+
+
+@contextlib.contextmanager
+def live_session(enabled, results_dir="results", port=DEFAULT_PORT):
+    """Arranca el panel web en un hilo de fondo mientras corre exam/observe; si el puerto está ocupado, elige uno libre."""
+    if not enabled:
+        yield None
+        return
+    try:
+        server, hub = start_server(results_dir, port=port)
+    except OSError:
+        server, hub = start_server(results_dir, port=0)
+    actual_port = server.server_address[1]
+    url = f"http://127.0.0.1:{actual_port}/"
+    print(tr("memgov live listening on {url} (Ctrl+C to stop)", url=url), flush=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield hub
+    finally:
+        hub.publish("done", {})
+        server.shutdown()
+        server.server_close()
 
 
 def main(argv=None):

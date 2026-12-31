@@ -17,7 +17,7 @@ try:
 except ImportError:
     fcntl = None
 
-from . import FORMAT, macos
+from . import FORMAT, live, macos
 from .judge import APART, COINCIDES, UNSURE, Sample, judge
 from .profile import ProfileError, read
 from .text import cause, show, t, tr
@@ -228,10 +228,14 @@ def sample(usage, pids):
     return Sample(time.time() * 1000, read, macos.swap_pages_read(), macos.pressure(), size, round(usage.cpu_ms, 2))
 
 
-def follow(samples, usage, pids):
+def follow(samples, usage, pids, hub=None, begun=None, label=""):
     """Añade una muestra; si macOS no contesta queda un hueco, y un tirón dentro de un hueco sale «sin concluir»."""
     try:
-        samples.append(sample(usage, pids))
+        s = sample(usage, pids)
+        samples.append(s)
+        if hub is not None:
+            at_s = round(time.monotonic() - begun, 2) if begun is not None else len(samples)
+            hub.publish("sample", {"at_s": at_s, "mb": s.footprint_mb, "wired_mb": usage.wired_mb or 0, "label": label})
     except macos.Unreadable:
         pass
 
@@ -306,7 +310,7 @@ def look(running, known):
         return [pid for pid in known if alive(pid)]
 
 
-def record_external(command, exe, timeout, stop, usage=None):
+def record_external(command, exe, timeout, stop, usage=None, hub=None):
     """Lo mismo que `record` con un juego que abre otro programa (Steam): se espera a que aparezca y se mide desde ahí."""
     name, usage = os.path.basename(exe), usage or Usage()
     others = {os.getpid(), *macos.pids_running(name, set())}
@@ -335,7 +339,7 @@ def record_external(command, exe, timeout, stop, usage=None):
                 if not pids:
                     end = "exit"
                     break
-            follow(samples, usage, pids)
+            follow(samples, usage, pids, hub=hub, begun=begun, label=name)
             stop.wait(PERIOD_S)
         usage.capture_breakdown(pids)
     finally:
@@ -343,7 +347,7 @@ def record_external(command, exe, timeout, stop, usage=None):
     return samples, end, None
 
 
-def record(command, env, exe, timeout, stop, usage=None):
+def record(command, env, exe, timeout, stop, usage=None, hub=None):
     """→ (muestras, motivo de fin, código de salida)"""
     pids, looked, usage = [], 0.0, usage or Usage()
     # si ya había otra copia abierta, ni se mide ni se cierra
@@ -368,7 +372,7 @@ def record(command, env, exe, timeout, stop, usage=None):
             if left is not None and not pids and (seen or time.monotonic() - left > GONE_S):
                 end = "exit"
                 break
-            follow(samples, usage, pids)
+            follow(samples, usage, pids, hub=hub, begun=begun, label=name)
             stop.wait(PERIOD_S)
         usage.capture_breakdown(pids)
     finally:
@@ -508,6 +512,7 @@ def main(argv=None):
     p.add_argument("--timeout", type=int, default=600, help=tr("5 to 7200 seconds"))
     p.add_argument("--limit-mb", type=int, help=tr("the game believes there is this much video memory: 256 to 65536"))
     p.add_argument("--out", default="results", help=tr("folder of the report"))
+    p.add_argument("--live", action="store_true", help=tr("start the local web dashboard and stream readings in real time"))
     p.add_argument("exe")
     p.add_argument("args", nargs=argparse.REMAINDER)
     a = p.parse_args(argv)
@@ -557,7 +562,7 @@ def main(argv=None):
     on_stop(lambda *_: stop.set())
     usage, before = Usage(), decompressed()
     try:
-        with measurement_lock(), tempfile.TemporaryDirectory() as tmp:
+        with measurement_lock(), live.live_session(a.live, a.out) as hub, tempfile.TemporaryDirectory() as tmp:
             trace = os.path.join(tmp, "trace.jsonl")
             asked = {**os.environ, **profile.environment(root)}
             overrides = asked.get("WINEDLLOVERRIDES", "")
@@ -572,10 +577,10 @@ def main(argv=None):
                 if a.launch:
                     with open(settings, "x", encoding="ascii") as f:
                         f.write(f"[memgov]\ntrace={windows_trace}\n" + (f"limit_mb={a.limit_mb}\n" if a.limit_mb else ""))
-                    samples, end, code = record_external(a.launch, exe, a.timeout, stop, usage)
+                    samples, end, code = record_external(a.launch, exe, a.timeout, stop, usage, hub=hub)
                 else:
                     with temporary_prefix(root, env) as run_env:
-                        samples, end, code = record(command, run_env, exe, a.timeout, stop, usage)
+                        samples, end, code = record(command, run_env, exe, a.timeout, stop, usage, hub=hub)
             finally:
                 for path in (placed, settings):
                     if os.path.exists(path):

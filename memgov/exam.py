@@ -1,5 +1,6 @@
 """Examina una capa: ¿devuelve la memoria que un juego suelta y dice la verdad sobre su contenido?"""
 import argparse
+import contextlib
 import glob
 import json
 import os
@@ -13,7 +14,7 @@ import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 
-from . import FORMAT, VERSION, macos
+from . import FORMAT, VERSION, live, macos
 from .observe import close, end_launcher, measurement_lock, on_stop, save, temporary_prefix, writable
 from .profile import ProfileError, read
 from .text import cause, show, t, tr
@@ -242,9 +243,26 @@ def run_once(profile, root, exam, probe, size_mb, seed, timeout, stop, read_at=R
             forget(name)
 
 
-def exam(profile, root, exe, probes, runs, size_mb, seed, timeout, stop, ram_mb, say=lambda *_: None, stop_early=False):
+@contextlib.contextmanager
+def memory_pressure(enabled, ram_mb, cap_mb=2048):
+    """Aplica presión de memoria acotada (nunca más de 1/4 de la RAM ni de cap_mb) y la suelta al terminar."""
+    if not enabled:
+        yield 0
+        return
+    mb = max(64, min(ram_mb // 4, cap_mb))
+    balloon = bytearray(mb << 20)
+    # tocar una posición por página de 4 KB para que macOS reserve la memoria de verdad
+    balloon[::4096] = bytes((len(balloon) + 4095) // 4096)
+    try:
+        yield mb
+    finally:
+        balloon.clear()
+
+
+def exam(profile, root, exe, probes, runs, size_mb, seed, timeout, stop, ram_mb, say=lambda *_: None, stop_early=False, hub=None):
     """→ {prueba: veredicto, motivo, quién responde y cada repetición}"""
     seen_lock, seen_votes = threading.Lock(), {p: set() for p in probes}
+    started = time.monotonic()
 
     def one(job):
         probe, n = job
@@ -254,8 +272,10 @@ def exam(profile, root, exe, probes, runs, size_mb, seed, timeout, stop, ram_mb,
             with seen_lock:
                 if len(seen_votes[probe]) > 1:
                     return probe, None, {}, True
+        seen_cb = (lambda mb, _steps, _p=probe: hub.publish("sample", {"at_s": round(time.monotonic() - started, 2), "mb": mb, "wired_mb": 0, "label": _p})) if hub else None
         try:
-            steps, why = run_once(profile, root, exe, probe, size_mb, seed + n, timeout, stop)
+            steps, why = run_once(profile, root, exe, probe, size_mb, seed + n, timeout, stop,
+                                  **({"seen": seen_cb} if seen_cb else {}))
         except OSError as e:
             # por ejemplo, el disco lleno: se pierde esta repetición y no las que ya salieron
             steps, why = {}, cause(e)
@@ -369,6 +389,10 @@ def examine(argv):
                    help=tr("earlier report of this same Mac: it fails only if something got worse since"))
     p.add_argument("--allow-diff", action="store_true",
                    help=tr("compare even if the version of memgov, macOS or Wine differs, showing a warning"))
+    p.add_argument("--under-pressure", action="store_true",
+                   help=tr("hold bounded RAM pressure in the background to test whether the layer releases reserves"))
+    p.add_argument("--live", action="store_true",
+                   help=tr("start the local web dashboard and stream readings in real time"))
     a = p.parse_args(argv)
     if a.compare:
         return compare(a.compare, p, allow_diff=a.allow_diff)
@@ -405,8 +429,10 @@ def examine(argv):
         mac = macos.machine()
     except macos.Unreadable as e:
         p.error(show(e))
+    under_pressure = a.under_pressure or a.mode == "stress"
     header = {"v": FORMAT, "memgov": VERSION, "mac": mac, "layer": profile.id, "arch": a.arch, "graphics_version": profile.graphics_version,
-              "wine_version": profile.wine_version, "wine_reported": None, "size_mb": a.size_mb, "runs": runs, "seed": seed, "interrupted": False}
+              "wine_version": profile.wine_version, "wine_reported": None, "size_mb": a.size_mb, "runs": runs, "seed": seed, "interrupted": False,
+              **({"under_pressure": True} if under_pressure else {})}
     base = None
     if a.baseline:
         try:
@@ -419,13 +445,13 @@ def examine(argv):
         p.error(f"--out: {show(e)}")
     print(f"{profile.id}: " + tr("{n} probes × {runs}, seed {seed}", n=len(probes), runs=runs, seed=seed), flush=True)
     try:
-        with measurement_lock(), temporary_prefix(root, dict(os.environ)) as run_env:
+        with measurement_lock(), live.live_session(a.live, a.out) as hub, memory_pressure(under_pressure, mac["ram_mb"]), temporary_prefix(root, dict(os.environ)) as run_env:
             old_prefix = os.environ.get("WINEPREFIX")
             if "WINEPREFIX" in run_env and run_env["WINEPREFIX"] != old_prefix:
                 os.environ["WINEPREFIX"] = run_env["WINEPREFIX"]
             try:
                 results = exam(profile, root, program(a.arch), probes, runs, a.size_mb, seed, a.timeout, stop, mac["ram_mb"],
-                               lambda text: print(text, flush=True), stop_early=stop_early)
+                               lambda text: print(text, flush=True), stop_early=stop_early, hub=hub)
             finally:
                 if old_prefix is None:
                     os.environ.pop("WINEPREFIX", None)

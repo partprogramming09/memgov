@@ -36,7 +36,7 @@ struct DemoResult {
   std::vector<ColorId> tiles;
   struct Bar { std::string label; double val; double ref; ColorId color; };
   std::vector<Bar> bars;
-  double y_max = 100.0;
+  double y_max = 0.0;
   std::string y_unit = "MS";
   // Para kCompare / kSwatch
   std::string left_label, right_label;
@@ -120,7 +120,7 @@ struct DemoScreen {
         c.Rect(res.tiles[i], x + gap, y + gap, std::max(1L, cw - gap * 2), std::max(1L, ch - gap * 2));
       }
     } else if (res.view == DemoResult::kBars && !res.bars.empty()) {
-      double top = res.y_max > 0 ? res.y_max : 1.0;
+      double top = res.y_max > 0 ? res.y_max : 0.01;
       for (const auto &b : res.bars) top = std::max({top, b.val * 1.15, b.ref * 1.15});
       // Eje Y limpio
       c.Text(cMuted, inX, inY, Fmt1(top) + " " + res.y_unit, 2);
@@ -1005,29 +1005,66 @@ DemoResult RunBorderColor(Twelve &gpu, const AdapterInfo &ai, const Options &) {
 struct DemoEntry {
   const char *name;
   const char *desc;
+  UINT default_count;
   DemoResult (*run)(Twelve &, const AdapterInfo &, const Options &);
 };
 
 constexpr DemoEntry kDemos[] = {
-    {"samplers",       "01  2048 D3D12 samplers (M1/M2 1024 cutoff)",      RunSamplers},
-    {"times",          "02  40 GPU timestamp query heaps",                 RunTimes},
-    {"levels",         "03  Level reload texture allocation timing",       RunLevels},
-    {"shaders",        "04  Unique compute shaders per lap",               RunShaders},
-    {"leaks",          "05  Repeated small buffer create/destroy cycles",  RunLeaks},
-    {"lent",           "06  DX11 Offer/Reclaim lent textures",             RunLent},
-    {"lists",          "07  Long D3D12 command lists (Dispatch)",          RunLists},
-    {"indirect",       "08  ExecuteIndirect large MaxCommandCount",        RunIndirect},
-    {"pipelines",      "09  Graphics PSOs + input layout (PR #833)",       RunPipelines},
-    {"shader-cache",   "10  Cold vs warm shader cache pass",               RunShaderCache},
-    {"practice-live",  "11  Controlled live texture pool scene",           RunPracticeLive},
-    {"pipeline-stats", "12  D3D12 pipeline statistics query ON vs OFF",    RunPipelineStats},
-    {"occlusion",      "13  D3D12 occlusion queries ON vs OFF (PR #806)",  RunOcclusion},
-    {"late-samplers",  "14  Static vs late-mutated samplers (PR #832)",    RunLateSamplers},
-    {"draw-views",     "15  Mass SRV creation overhead",                   RunDrawViews},
-    {"barriers",       "16  Compute-to-read UAV barrier coherency",        RunBarriers},
-    {"srgb-depth",     "17  Linear vs sRGB 2K copy overhead",              RunSrgbDepth},
-    {"border-color",   "18  Sampler BORDER address mode color check",      RunBorderColor},
+    {"samplers",       "01  2048 D3D12 samplers (M1/M2 1024 cutoff)",      2048, RunSamplers},
+    {"times",          "02  40 GPU timestamp query heaps",                 40,   RunTimes},
+    {"levels",         "03  Level reload texture allocation timing",       6,    RunLevels},
+    {"shaders",        "04  Unique compute shaders per lap",               40,   RunShaders},
+    {"leaks",          "05  Repeated small buffer create/destroy cycles",  300,  RunLeaks},
+    {"lent",           "06  DX11 Offer/Reclaim lent textures",             16,   RunLent},
+    {"lists",          "07  Long D3D12 command lists (Dispatch)",          10000,RunLists},
+    {"indirect",       "08  ExecuteIndirect large MaxCommandCount",        4096, RunIndirect},
+    {"pipelines",      "09  Graphics PSOs + input layout (PR #833)",       1000, RunPipelines},
+    {"shader-cache",   "10  Cold vs warm shader cache pass",               30,   RunShaderCache},
+    {"practice-live",  "11  Controlled live texture pool scene",           30,   RunPracticeLive},
+    {"pipeline-stats", "12  D3D12 pipeline statistics query ON vs OFF",    400,  RunPipelineStats},
+    {"occlusion",      "13  D3D12 occlusion queries ON vs OFF (PR #806)",  128,  RunOcclusion},
+    {"late-samplers",  "14  Static vs late-mutated samplers (PR #832)",    128,  RunLateSamplers},
+    {"draw-views",     "15  Mass SRV creation overhead",                   2000, RunDrawViews},
+    {"barriers",       "16  Compute-to-read UAV barrier coherency",        64,   RunBarriers},
+    {"srgb-depth",     "17  Linear vs sRGB 2K copy overhead",              20,   RunSrgbDepth},
+    {"border-color",   "18  Sampler BORDER address mode color check",      1,    RunBorderColor},
 };
+
+double PrimaryMetric(const DemoResult &r, std::string &unit_out) {
+  static constexpr const char *kTimeKeys[] = {"median_ms", "on_ms", "late_ms", "srgb_ms", "total_ms", "ms"};
+  for (const char *k : kTimeKeys)
+    for (const auto &[mk, mv] : r.metrics)
+      if (mk == k) { unit_out = "MS"; return mv; }
+  for (const auto &[mk, mv] : r.metrics)
+    if (mk == "wrong" || mk == "ok" || mk == "fresh") { unit_out = "CNT"; return mv; }
+  unit_out = "VAL";
+  return r.metrics.empty() ? 0.0 : r.metrics.back().second;
+}
+
+DemoResult RunSweep(const DemoEntry &entry, Twelve &gpu, const AdapterInfo &ai, const Options &base_opt) {
+  static constexpr double kScales[] = {0.25, 0.5, 1.0, 1.5, 2.0};
+  UINT anchor = base_opt.count ? base_opt.count : entry.default_count;
+  DemoResult out;
+  out.view = DemoResult::kBars;
+  out.title = std::string("SWEEP: ") + entry.name;
+  out.subtitle = ai.name + "  |  5 ESCALATING LOAD STEPS";
+  double first_v = 0, last_v = 0;
+  std::string unit = "MS";
+  for (size_t i = 0; i < std::size(kScales); i++) {
+    Options step = base_opt;
+    step.count = std::max(4u, static_cast<UINT>(std::lround(anchor * kScales[i])));
+    DemoResult one = entry.run(gpu, ai, step);
+    double val = PrimaryMetric(one, unit);
+    if (i == 0) first_v = val;
+    last_v = val;
+    out.bars.push_back({std::to_string(step.count), val, 0, i >= 3 && val > first_v * 3.0 ? cAmber : cBlue});
+    out.metrics.push_back({"step_" + std::to_string(step.count), val});
+  }
+  out.y_unit = unit;
+  out.kpi = Fmt1(first_v) + " -> " + Fmt1(last_v) + " " + unit;
+  out.legend = "BLUE/AMBER: SCALING ACROSS 5 LOAD STEPS (25% TO 200%)";
+  return out;
+}
 
 void PrintList() {
   puts("Available memgov demos:");
@@ -1071,12 +1108,14 @@ int main(int argc, char **argv) {
                             nullptr, nullptr, wc.hInstance, nullptr);
   WindowState st{};
   st.toggle = opt.toggle;
+  st.sweep = opt.sweep;
   SetWindowLongPtrA(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&st));
   DemoScreen screen(gpu, hwnd);
 
   auto run_current = [&]() {
     opt.toggle = st.toggle;
-    DemoResult res = chosen->run(gpu, ai, opt);
+    DemoResult res = st.sweep ? RunSweep(*chosen, gpu, ai, opt) : chosen->run(gpu, ai, opt);
+    st.sweep = false;
     SetWindowTextA(hwnd, (res.title + " - " + res.kpi).c_str());
     screen.Render(res, opt.save_bmp.empty() ? nullptr : opt.save_bmp.c_str());
     if (!opt.save_json.empty())

@@ -19,6 +19,7 @@ Each measurement leaves one JSON file. `v` is the version of the format: a chang
 | `arch` | kind of program that examined: `x86_64`, `i386` (32 bits) or `aarch64` (ARM64); reports without it are `x86_64` |
 | `size_mb`, `runs`, `seed` | options used |
 | `interrupted` | someone stopped it: do not trust what is missing |
+| `under_pressure` | `true` when run with `--under-pressure` or `--mode stress` (omitted otherwise) |
 | `probes` | one entry per probe, below |
 
 Probes: `mem_reset`, `offer_texture`, `offer_buffer`, `destroy11`, `destroy12`, `reload11`, `reload12`, `evict12`, `cycles11`, `cycles12`, `shaders11`, `shaders12`, `pipelines12`, `samplers12`, `timestamps12`, `record12`, `indirect12`, `budget`. Each one has:

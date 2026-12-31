@@ -392,4 +392,10 @@ ES = {
     # fase E: prueba pipelines12
     "Graphics pipelines with input layouts made and let go (DX12)":
         "Pipelines gráficos con input layouts creados y soltados (DX12)",
+
+    # 0.7.1: --live y --under-pressure
+    "hold bounded RAM pressure in the background to test whether the layer releases reserves":
+        "mantener presión de RAM acotada en segundo plano para probar si la capa suelta reservas",
+    "start the local web dashboard and stream readings in real time":
+        "arrancar el panel web local y enviar las lecturas en tiempo real",
 }

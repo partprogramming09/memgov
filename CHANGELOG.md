@@ -2,6 +2,13 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.7.1] - 2026-12-31
+
+### Added
+- `memgov exam --live` and `memgov observe --live`: start the local web dashboard automatically and stream live RAM/wired readings over SSE while measuring.
+- `memgov exam --under-pressure` and `--mode stress` (also exposed in `memgov mcp` as `under_pressure`): apply bounded background RAM pressure (capped at 1/4 of RAM, max 2 GB) to test whether layers release reserves under pressure.
+- `demos.exe --sweep` (and the `W` key): runs a real 5-step escalating load sweep (25 % to 200 %), plots the scaling curve in the HUD `.bmp`, and exports every step in `--json`.
+
 ## [0.7.0] - 2026-12-31
 
 A baseline saved with 0.6.0 does not have the new probes: save a new one to watch them (or pass `--allow-diff` for an indicative comparison).
