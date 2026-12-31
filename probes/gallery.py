@@ -6,20 +6,25 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 from memgov import exam, macos  # noqa: E402
 from memgov.observe import end_launcher, on_stop  # noqa: E402
 from memgov.profile import ProfileError, load  # noqa: E402
-from memgov.verdict import LAPS, judge  # noqa: E402
+from memgov.verdict import KEPT, LAPS, LIGHT_MB, judge  # noqa: E402
 
-EXAMPLES = {"levels": ("03", "reload"), "shaders": ("04", "shaders"), "leaks": ("05", "cycles")}
+EXAMPLES = {"levels": ("03", "reload"), "shaders": ("04", "shaders"), "leaks": ("05", "cycles"),
+            "lists": ("07", "record"), "indirect": ("08", "indirect")}
+# las que solo existen en DX12
+ONLY_12 = ("lists", "indirect")
 SIZE_MB, TIMEOUT_S = 256, 90
 # una barra por lectura; pasado el ancho de la ventana (1280) no cabrían más
 MOST_BARS = 1200
 # con una escala menor, los 2 MB que baila el consumo quieto parecerían una fuga
 LAPS_TOP_MB = 64
+BARS_PER_S = 4
 
 
 class Bars:
@@ -67,6 +72,33 @@ class Bars:
                 self.lap(bar, steps[lap]["mb"][-1], steps)
 
 
+class TimeBars(Bars):
+    """Lo que ocupan las listas de órdenes, por segundos: al soltarlas el examen lee cada 5 s, y contar lecturas encogería justo esa parte."""
+
+    def __init__(self, probe, write, clock=time.monotonic):
+        super().__init__(True, write)
+        self.probe, self.clock, self.begun, self.last = probe, clock, None, None
+
+    def __call__(self, mb, steps):
+        empty, filled = ((steps.get(s, {}).get("mb") or [None])[-1] for s in ("empty", "filled"))
+        # con lo soltado ya medido, lo que baje después es el programa cerrándose
+        if empty is None or "mb" in steps.get("released", {}):
+            return
+        self.begun = self.clock() if self.begun is None else self.begun
+        bar, more = int((self.clock() - self.begun) * BARS_PER_S), max(0, mb - empty)
+        if "released" in steps and filled is not None:
+            line = round(KEPT * max(0, filled - empty))
+        else:
+            # mientras el juego tiene sus listas, solo las de dibujos indirectos tienen un tope razonable
+            line = min(more, LIGHT_MB[self.probe]) if self.probe == "indirect12" else more
+        self.grow(more)
+        for gap in range(self.count, min(bar, MOST_BARS)):
+            self.write(f"{gap} {self.last} {min(self.last, line) if 'released' not in steps else line}")
+        if bar < MOST_BARS:
+            self.write(f"{bar} {more} {line}")
+        self.count, self.last = max(self.count, min(bar + 1, MOST_BARS)), more
+
+
 def main():
     p = argparse.ArgumentParser(description="Draws the memory of a probe of the exam while it runs, read from outside the program.")
     p.add_argument("example", choices=list(EXAMPLES))
@@ -83,6 +115,8 @@ def main():
             layer = load(f.read())
     except (OSError, ProfileError) as e:
         p.error(str(e))
+    if a.example in ONLY_12 and a.dx != "12":
+        p.error(f"{a.example} is only for DX12")
     number, probe = EXAMPLES[a.example][0], EXAMPLES[a.example][1] + a.dx
     if probe not in exam.offered(layer.api) or "d3d12" not in layer.api:
         p.error("the card says that layer has no DX12, and the window needs it")
@@ -98,7 +132,7 @@ def main():
         path = os.path.join(tmp, "readings.txt")
         with open(path, "x", encoding="ascii", buffering=1) as f:
             write = lambda line: f.write(line + "\n")
-            bars = Bars(a.example == "levels", write)
+            bars = TimeBars(probe, write) if a.example in ONLY_12 else Bars(a.example == "levels", write)
             shown = subprocess.Popen(layer.command(root, window) + ["watch", str(a.seconds), windows(picture or os.path.join(tmp, "picture.bmp")), windows(path)],
                                      env={**os.environ, **layer.environment(root)}, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
@@ -116,7 +150,7 @@ def main():
                     print("stopped before the end", file=sys.stderr)
                     return 3
                 verdict, reason = (exam.UNKNOWN, cut) if cut else judge(probe, SIZE_MB, steps, macos.machine()["ram_mb"])
-                if a.example != "levels" and not cut and all(lap in steps for lap in LAPS):
+                if a.example in ("shaders", "leaks") and not cut and all(lap in steps for lap in LAPS):
                     bars.settle(steps)
                 # una sola vez no basta para afirmar nada: por eso el título lo llama «one run»
                 write(f"end {number} {a.example} (DX{a.dx}), top {bars.top} MB, one run: {verdict}, {reason}"[:240].replace("→", ">").encode("ascii", "replace").decode())

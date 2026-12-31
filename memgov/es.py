@@ -74,8 +74,8 @@ ES = {
     "the game closed before the time was up": "el juego se cerró antes de que acabara el tiempo",
 
     # compare
-    "Compares reports of the same game without and with a limit: does it use less memory when it believes there is less?":
-        "Compara informes del mismo juego sin límite y con límite: ¿usa menos memoria si cree que tiene menos?",
+    "Compares reports of the same game without and with a limit, or between two versions/layers (--before and --after).":
+        "Compara informes del mismo juego sin límite y con límite, o entre dos versiones o capas (--before y --after).",
     "the game heeds the limit": "el juego hace caso al límite",
     "it saw the limit and its use did not change": "vio el límite y su consumo no cambió",
     "it never asked about memory, or the limit was not below the real one": "no consultó la memoria, o el límite no era menor que el real",
@@ -250,6 +250,8 @@ ES = {
     "Small things made and let go hundreds of times (DX12)": "Cosas pequeñas creadas y soltadas cientos de veces (DX12)",
     "Different shaders made and let go (DX11)": "Sombreadores distintos creados y soltados (DX11)",
     "Different shaders made and let go (DX12)": "Sombreadores distintos creados y soltados (DX12)",
+    "Long command lists recorded and let go (DX12)": "Listas de órdenes largas, grabadas y soltadas (DX12)",
+    "Draws the GPU counts by itself, in lists the game keeps (DX12)": "Dibujos que cuenta la propia gráfica, en listas que el juego conserva (DX12)",
     "the memory use never settled between laps": "el consumo no se quedó quieto entre vueltas",
     "after {n} made and let go, it stops growing or keeps less than {kb} KB of each: {mb} MB": "tras {n} creados y soltados deja de crecer o guarda menos de {kb} KB de cada uno: {mb} MB",
     "it only grew at the end, so it is not known whether it goes on: {mb} MB": "solo creció al final, y no se sabe si sigue: {mb} MB",
@@ -298,6 +300,13 @@ ES = {
     "the {size} MB filled cannot be seen from outside (+{seen} MB)": "los {size} MB llenos no se ven desde fuera (+{seen} MB)",
     "it gave the memory back": "devolvió la memoria",
     "it gave the memory back in {s} s": "devolvió la memoria en {s} s",
+    "its command lists take only {mb} MB": "sus listas de órdenes ocupan solo {mb} MB",
+    "its finished lists hold {mb} MB for indirect draws while the game has them, and it gives them back":
+        "sus listas ya terminadas ocupan {mb} MB por los dibujos indirectos mientras el juego las tiene, y los devuelve",
+    "its finished lists hold {mb} MB for indirect draws, and {s} s after letting them go it keeps {kept} MB":
+        "sus listas ya terminadas ocupan {mb} MB por los dibujos indirectos, y {s} s después de soltarlas conserva {kept} MB",
+    "after {s} s it keeps {kept} of the {took} MB its command lists took, with none left": "a los {s} s conserva {kept} de los {took} MB que ocuparon sus listas de órdenes, sin que quede ninguna",
+    "it gave the memory back, {mb} MB in {s} s": "devolvió la memoria, {mb} MB en {s} s",
     "it gives it back slowly: after {s} s it still keeps {kept} MB": "la devuelve despacio: a los {s} s aún conserva {kept} MB",
     "after {s} s it keeps {kept} MB, having destroyed textures of {size} MB": "a los {s} s conserva {kept} MB tras destruir texturas de {size} MB",
     "the memory use never settled before releasing": "el consumo no se quedó quieto antes de soltar",
@@ -321,4 +330,66 @@ ES = {
     "a report was interrupted: its changes may not come from the layer": "un informe se interrumpió: sus cambios pueden no ser de la capa",
     "a report has fewer than 3 repetitions: it is only a hint": "un informe tiene menos de 3 repeticiones: solo orienta",
     "unknown verdict in {probe}: {verdict}": "veredicto desconocido en {probe}: {verdict}",
+
+    # fase A: modos, grupos, limpieza, swap y cerrojo
+    "preset of probes and repetitions: deterministic, quick, daily or precise": "perfil de pruebas y repeticiones: deterministic, quick, daily o precise",
+    "only probes in this area; it can be repeated": "solo pruebas de esta área; se puede repetir",
+    "only DirectX 11 or DirectX 12 probes": "solo pruebas de DirectX 11 o DirectX 12",
+    "compare even if the version of memgov, macOS or Wine differs, showing a warning": "compara aunque cambie la versión de memgov, macOS o Wine, mostrando un aviso",
+    "no probe matches those filters": "ninguna prueba coincide con esos filtros",
+    "wrote {mb} MB to disk": "escribió {mb} MB en disco",
+    "another memgov measurement is already running on this Mac": "ya hay otra medición de memgov en marcha en este Mac",
+    "Mac swap below {mb} MB": "swap del Mac por debajo de {mb} MB",
+    "the Mac already has {mb} MB in swap: close programs before measuring": "el Mac ya tiene {mb} MB en el swap: cierra programas antes de medir",
+    "removes leftover caches, temporary Wine prefixes and discarded screenshots": "borra cachés huérfanas, prefijos temporales de Wine y capturas descartadas",
+    "Finds and removes leftover caches, temporary Wine prefixes and, with --screenshots, discarded PNGs. Reports (.json) are never touched.":
+        "Busca y borra cachés huérfanas, prefijos temporales de Wine y, con --screenshots, PNGs descartados. Nunca toca los informes (.json).",
+    "folder of results to scan when using --screenshots": "carpeta de resultados donde buscar al usar --screenshots",
+    "also include PNG screenshots inside discarded folders": "incluir también capturas PNG dentro de carpetas descartadas",
+    "actually delete what was found (without it, only shows what would be removed)": "borrar de verdad lo encontrado (sin esto, solo muestra lo que se borraría)",
+    "cache": "caché",
+    "Wine prefix": "prefijo de Wine",
+    "screenshot": "captura",
+    "nothing to clean": "nada que limpiar",
+    "[{kind}] {mb:6.1f} MB  {path}": "[{kind}] {mb:6.1f} MB  {path}",
+    "... and {n} more items": "... y {n} elementos más",
+    "would free {mb:.1f} MB across {n} items; run again with --yes to delete": "liberaría {mb:.1f} MB en {n} elementos; vuelve a correrlo con --yes para borrar",
+    "freed {mb:.1f} MB across {n} items": "liberados {mb:.1f} MB en {n} elementos",
+
+    # fase B: footprint, lecturas crudas y comparar A vs B
+    "the report has no saved raw readings": "el informe no tiene lecturas crudas guardadas",
+    "memory breakdown at end: own {own_mb} MB   graphics {graphics_mb} MB   other {other_mb} MB":
+        "reparto de memoria al final: propia {own_mb} MB   gráfica {graphics_mb} MB   resto {other_mb} MB",
+    "uses more": "gasta más",
+    "the second version uses more memory": "la segunda versión gasta más memoria",
+    "the second version uses less memory": "la segunda versión gasta menos memoria",
+    "no clear difference in memory": "sin diferencia clara en memoria",
+    "reports of the first version or layer": "informes de la primera versión o capa",
+    "reports of the second version or layer": "informes de la segunda versión o capa",
+    "use either --base with --limited, or --before with --after": "usa --base con --limited, o --before con --after",
+    "A vs B: {verdict} ({meaning})": "A frente a B: {verdict} ({meaning})",
+    "own memory (footprint): {before} → {after} MB ({change:+.1f} %)": "memoria propia (footprint): {before} → {after} MB ({change:+.1f} %)",
+    "graphics memory (footprint): {before} → {after} MB": "memoria gráfica (footprint): {before} → {after} MB",
+    "peak memory: {before} → {after} MB": "memoria máxima: {before} → {after} MB",
+    "second layer card, to compare two versions or layers instead of using --limit-mb":
+        "ficha de la segunda capa, para comparar dos versiones o capas en vez de usar --limit-mb",
+    "folder of the second version or layer, to compare A vs B": "carpeta de la segunda versión o capa, para comparar A frente a B",
+    "--root-b and --target-b cannot be used with --launch": "--root-b y --target-b no se pueden usar con --launch",
+    "version A": "versión A",
+    "version B": "versión B",
+
+    # fase C: panel web local en vivo
+    "opens a local web dashboard to view reports and live measurements":
+        "abre un panel web local para ver informes y mediciones en vivo",
+    "Opens a local live web dashboard to inspect exams, sessions and A vs B comparisons.":
+        "Abre un panel web local en vivo para inspeccionar exámenes, sesiones y comparaciones A frente a B.",
+    "folder with saved reports (default: results)": "carpeta con informes guardados (por defecto: results)",
+    "local port to listen on (default: 8765)": "puerto local en el que escuchar (por defecto: 8765)",
+    "open the dashboard in the default browser": "abrir el panel en el navegador por defecto",
+    "port must be between 0 and 65535": "el puerto debe estar entre 0 y 65535",
+    "memgov live listening on {url} (Ctrl+C to stop)": "memgov live escuchando en {url} (Ctrl+C para parar)",
+
+    # fase E: prueba pipelines12
+    "Graphics pipelines with input layouts made and let go (DX12)":
+        "Pipelines gráficos con input layouts creados y soltados (DX12)",
 }

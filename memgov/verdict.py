@@ -7,10 +7,39 @@ from .text import t
 WINE, GRAPHICS = t("Wine"), t("graphics")
 PROBES = {"mem_reset": WINE, "offer_texture": GRAPHICS, "offer_buffer": GRAPHICS, "destroy11": GRAPHICS,
           "destroy12": GRAPHICS, "reload11": GRAPHICS, "reload12": GRAPHICS, "evict12": GRAPHICS,
-          "cycles11": GRAPHICS, "cycles12": GRAPHICS, "shaders11": GRAPHICS, "shaders12": GRAPHICS, "samplers12": GRAPHICS, "timestamps12": GRAPHICS, "budget": GRAPHICS}
+          "cycles11": GRAPHICS, "cycles12": GRAPHICS, "shaders11": GRAPHICS, "shaders12": GRAPHICS, "pipelines12": GRAPHICS,
+          "samplers12": GRAPHICS, "timestamps12": GRAPHICS,
+          "record12": GRAPHICS, "indirect12": GRAPHICS, "budget": GRAPHICS}
+GROUPS = {"mem_reset": "memory", "offer_texture": "correctness", "offer_buffer": "correctness", "destroy11": "memory",
+          "destroy12": "memory", "reload11": "memory", "reload12": "memory", "evict12": "memory",
+          "cycles11": "leaks", "cycles12": "leaks", "shaders11": "leaks", "shaders12": "leaks", "pipelines12": "leaks",
+          "samplers12": "limits", "timestamps12": "limits", "record12": "memory", "indirect12": "memory", "budget": "limits"}
+# modo → (repeticiones por defecto, pruebas incluidas, parar antes si discrepan)
+MODES = {
+    "deterministic": (1, {p for p, g in GROUPS.items() if g in ("limits", "correctness")}, False),
+    "quick": (1, {p for p, g in GROUPS.items() if g != "leaks"}, False),
+    "daily": (3, {p for p, g in GROUPS.items() if g != "leaks"}, True),
+    "precise": (5, set(PROBES), False),
+}
+
+
+def select_probes(able, probes=None, mode=None, groups=None, dx=None):
+    """Elige las pruebas en el orden de PROBES según modo, área y versión de DirectX."""
+    chosen = set(probes) if probes else (MODES[mode][1] & set(able) if mode else set(able))
+    if groups:
+        chosen &= {p for p, g in GROUPS.items() if g in groups}
+    if dx == "11":
+        chosen &= {p for p in PROBES if p.endswith("11") or p.startswith("offer_")}
+    elif dx == "12":
+        chosen &= {p for p in PROBES if p.endswith("12")}
+    return [p for p in PROBES if p in chosen]
 # las que no miden memoria desde fuera: hacen su trabajo y cuentan el resultado en un solo paso
 ANSWER = {"budget": "budget", "samplers12": "samplers", "timestamps12": "heaps"}
 FREED, KEPT = 0.9, 0.1
+# las que sueltan algo y esperan a que baje
+LETS_GO = ("destroy11", "destroy12", "record12", "indirect12")
+# cuánto ocupa lo grabado lo decide la capa, no `size_mb`; por debajo de esto no hay nada que valga la pena devolver
+LIGHT_MB = {"record12": 32, "indirect12": 64}
 # el principio y tres vueltas iguales: la primera llena las reservas con tope; si las otras dos suben, no se ve el tope
 LAPS = ("start", "lap1", "lap2", "lap3")
 # el consumo quieto baila hasta 2 MB: por debajo del doble en una vuelta no se afirma nada
@@ -65,12 +94,12 @@ def judge(probe, size_mb, steps, ram_mb):
         if e["hr"] in NOT_OFFERED and e["what"] not in COMPILER:
             return ABSENT, t("the layer does not offer what the probe asks for ({what}, {hr:#x})", what=e["what"], hr=e["hr"])
         return UNKNOWN, t("the probe failed in {what} ({hr:#x})", what=e["what"], hr=e["hr"])
-    if probe.startswith(("cycles", "shaders")):
+    if probe.startswith(("cycles", "shaders", "pipelines")):
         return _laps(steps)
     reloads = probe.startswith("reload")
     needed = [ANSWER[probe]] if probe in ANSWER else ["empty", "filled"] + ([] if reloads else ["released"])
     refused = "released" in steps and failed(steps["released"]["hr"])
-    if not probe.startswith("destroy") and probe not in ANSWER and not reloads and not refused:
+    if probe not in LETS_GO and probe not in ANSWER and not reloads and not refused:
         needed.append("restored")
     if probe == "mem_reset" and not refused:
         needed.append("rewritten")
@@ -114,9 +143,11 @@ def judge(probe, size_mb, steps, ram_mb):
     empty, filled, after = (steps[s]["mb"] for s in ("empty", "filled", "released"))
     if None in empty + filled + after:
         return UNKNOWN, t("the memory use could not be read")
+    if probe in LIGHT_MB:
+        return _lists(probe, empty[-1], filled[-1], after, released["at_s"][-1])
     if filled[-1] - empty[-1] < FREED * size_mb:
         return UNKNOWN, t("the {size} MB filled cannot be seen from outside (+{seen} MB)", size=size_mb, seen=filled[-1] - empty[-1])
-    if probe.startswith("destroy"):
+    if probe in LETS_GO:
         kept, last_s = max(0, after[-1] - empty[-1]), released["at_s"][-1]
         if kept <= KEPT * size_mb:
             return OK, t("it gave the memory back in {s} s", s=last_s) if last_s > 5 else GAVE_BACK
@@ -141,6 +172,24 @@ def judge(probe, size_mb, steps, ram_mb):
     if freed <= KEPT:
         return BETTER, t("it answers well, but gives nothing back in 5 s")
     return UNKNOWN, t("it gave back a part ({share:.0%})", share=freed)
+
+
+def _lists(probe, empty, filled, after, last_s):
+    """Microsoft no dice cuánto puede ocupar lo grabado ni cuándo vuelve: aquí nada llega a incumplimiento."""
+    took, kept = filled - empty, max(0, after[-1] - empty)
+    if took < LIGHT_MB[probe]:
+        return OK, t("its command lists take only {mb} MB", mb=max(0, took))
+    if probe == "indirect12":
+        # aunque lo devuelva después: el juego conserva sus listas entre fotogramas, y mientras tanto ocupa
+        if kept <= KEPT * took:
+            return BETTER, t("its finished lists hold {mb} MB for indirect draws while the game has them, and it gives them back", mb=took)
+        return BETTER, t("its finished lists hold {mb} MB for indirect draws, and {s} s after letting them go it keeps {kept} MB", mb=took, s=last_s, kept=kept)
+    if kept <= KEPT * took:
+        # cuánto ocupó va en el motivo: devolverlo todo no quita que el máximo fuera enorme
+        return OK, t("it gave the memory back, {mb} MB in {s} s", mb=took, s=last_s)
+    if after[-5:][0] - after[-1] > KEPT * took / 10:
+        return UNKNOWN, t("it gives it back slowly: after {s} s it still keeps {kept} MB", s=last_s, kept=kept)
+    return BETTER, t("after {s} s it keeps {kept} of the {took} MB its command lists took, with none left", s=last_s, kept=kept, took=took)
 
 
 def _reload(empty, filled, size_mb):
@@ -243,8 +292,11 @@ class NotComparable(Exception):
     pass
 
 
-def diff(before, after):
-    """Dos informes → [(prueba, veredicto antes, veredicto después)] y avisos"""
+def diff(before, after, allow_diff=False):
+    """Dos informes → [(prueba, veredicto antes, veredicto después)] y avisos.
+
+    Con `allow_diff`, diferencias de versión de memgov, macOS, chip, RAM o Wine pasan a aviso orientativo.
+    """
     needed = {"v", "memgov", "mac", "layer", "graphics_version", "wine_version", "wine_reported", "size_mb", "runs", "interrupted", "probes"}
     for r in (before, after):
         if isinstance(r, dict) and r.get("v", FORMAT) != FORMAT:
@@ -254,19 +306,31 @@ def diff(before, after):
     # los informes de la 0.4.1 no lo decían: eran todos de 64 bits
     if before.get("arch", "x86_64") != after.get("arch", "x86_64"):
         raise NotComparable(t("the reports differ in {field}", field="arch"))
+    notes = []
     same = ["memgov", "size_mb"] + (["wine_version"] if before["layer"] == after["layer"] else [])
     for k in same:
         if before[k] != after[k]:
-            raise NotComparable(t("the reports differ in {field}", field=k))
+            why = t("the reports differ in {field}", field=k)
+            if allow_diff and k != "size_mb":
+                notes.append(why)
+            else:
+                raise NotComparable(why)
     # null es que ninguna prueba llegó a preguntarlo, no que el Wine sea otro
     ran = [r["wine_reported"] for r in (before, after)]
     if before["layer"] == after["layer"] and None not in ran and ran[0] != ran[1]:
-        raise NotComparable(t("the card says the same, but two different Wines answered ({a} and {b})", a=ran[0], b=ran[1]))
+        why = t("the card says the same, but two different Wines answered ({a} and {b})", a=ran[0], b=ran[1])
+        if allow_diff:
+            notes.append(why)
+        else:
+            raise NotComparable(why)
     for k in ("macos", "chip", "ram_mb"):
         if before["mac"][k] != after["mac"][k]:
-            raise NotComparable(t("the reports differ in {field}", field=k))
-    notes = []
-    if before["wine_version"] != after["wine_version"]:
+            why = t("the reports differ in {field}", field=k)
+            if allow_diff:
+                notes.append(why)
+            else:
+                raise NotComparable(why)
+    if before["wine_version"] != after["wine_version"] and before["layer"] != after["layer"]:
         notes.append(t("each layer brings its own Wine: mem_reset compares Wine, not the graphics part"))
     if before["mac"]["battery"] != after["mac"]["battery"]:
         notes.append(t("one was measured on battery and the other plugged in"))

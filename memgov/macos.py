@@ -2,11 +2,13 @@
 import ctypes
 import errno
 import functools
+import json
 import os
 import re
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 from typing import NamedTuple
@@ -72,12 +74,74 @@ class Details(NamedTuple):
     written: int  # bytes escritos en el disco
 
 
+class Snapshot(NamedTuple):
+    footprint_mb: int
+    disk_read: int
+    peak_mb: int
+    wired_mb: int
+    written: int
+    cpu_ns: int = 0
+
+
 def details(pid):
     raw = _rusage(pid, 4)
     if raw is None:
         return None
     wired, written, peak = (struct.unpack_from("<Q", raw, at)[0] for at in (56, 152, 240))
     return Details(peak >> 20, wired >> 20, written)
+
+
+def snapshot(pid):
+    """Una sola lectura v4 con footprint, disco, pico, wired y CPU: evita llamar dos veces al kernel en observe."""
+    raw = _rusage(pid, 4)
+    if raw is None:
+        return None
+    user, system, wired, foot, read, written, peak = (struct.unpack_from("<Q", raw, at)[0] for at in (16, 24, 56, 72, 144, 152, 240))
+    return Snapshot(foot >> 20, read, peak >> 20, wired >> 20, written, user + system)
+
+
+GRAPHICS_CATS = ("ioaccelerator", "iosurface", "agx", "metal")
+OWN_CATS = ("untagged", "malloc")
+
+
+def parse_footprint(data):
+    """JSON de `footprint -j` → reparto en MB (gráfica, capa/app propia, resto), o None si no es válido."""
+    procs = data.get("processes") if isinstance(data, dict) else None
+    if not procs or not isinstance(procs[0], dict):
+        return None
+    proc = procs[0]
+    total = proc.get("footprint")
+    cats = proc.get("categories")
+    if not isinstance(total, int) or total <= 0 or not isinstance(cats, dict) or not cats:
+        return None
+    graphics = own = other = 0
+    for name, info in cats.items():
+        if not isinstance(info, dict):
+            continue
+        size = info.get("dirty", 0) + info.get("swapped", 0)
+        low = name.lower()
+        if any(tag in low for tag in GRAPHICS_CATS):
+            graphics += size
+        elif any(tag in low for tag in OWN_CATS):
+            own += size
+        else:
+            other += size
+    return {"total_mb": total >> 20, "graphics_mb": graphics >> 20, "own_mb": own >> 20, "other_mb": other >> 20}
+
+
+def memory_breakdown(pid, timeout=15):
+    """Reparto de memoria con `footprint -p <pid> -j` (sin sudo). Pensado solo para el cierre de una sesión."""
+    if sys.platform != "darwin":
+        return None
+    with tempfile.NamedTemporaryFile(suffix=".json") as tmp:
+        try:
+            done = subprocess.run(["footprint", "-p", str(pid), "-j", tmp.name], capture_output=True, text=True, timeout=timeout)
+            if done.returncode != 0:
+                return None
+            with open(tmp.name, encoding="utf-8") as f:
+                return parse_footprint(json.load(f))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
 
 
 def decompressed_pages():

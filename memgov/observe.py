@@ -1,5 +1,7 @@
 """Lanza un juego con el wrapper al lado y dice si sus tirones coinciden con lecturas del swap."""
 import argparse
+import contextlib
+import gzip
 import json
 import os
 import shutil
@@ -10,6 +12,10 @@ import tempfile
 import threading
 import time
 from statistics import median
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 from . import FORMAT, macos
 from .judge import APART, COINCIDES, UNSURE, Sample, judge
@@ -24,6 +30,8 @@ GONE_S = 3
 # cerrar un juego tarda menos; por encima, al final no hubo imagen y se dice
 SILENT_S = 5
 WRAPPER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "build", "dxgi.dll")
+LOCK_PATH = os.path.join(tempfile.gettempdir(), "memgov.lock")
+_REAL_USAGE = macos.usage
 
 
 # lo que se pone junto al juego mientras se mide
@@ -81,6 +89,60 @@ def left_behind(folder):
     return found
 
 
+@contextlib.contextmanager
+def measurement_lock():
+    """Evita que dos sesiones de memgov (CLI, scripts o MCP) midan a la vez y se estropeen los números."""
+    if fcntl is None or os.environ.get("MEMGOV_NO_LOCK") == "1":
+        yield
+        return
+    with open(LOCK_PATH, "a+", encoding="utf-8") as lock:
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise OSError(t("another memgov measurement is already running on this Mac"))
+        try:
+            lock.seek(0)
+            lock.truncate()
+            lock.write(f"{os.getpid()}\n")
+            lock.flush()
+            yield
+        finally:
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+
+
+@contextlib.contextmanager
+def temporary_prefix(root, env):
+    """Si no hay WINEPREFIX propio y la capa trae wine/wineserver, crea uno temporal y lo borra al acabar."""
+    if not root or env.get("WINEPREFIX"):
+        yield env
+        return
+    wine = os.path.join(root, "bin", "wine")
+    server = os.path.join(root, "bin", "wineserver")
+    if not (os.access(wine, os.X_OK) and os.access(server, os.X_OK)):
+        yield env
+        return
+    work = tempfile.mkdtemp(prefix="memgov-prefix-")
+    prefix = os.path.join(work, "prefix")
+    os.mkdir(prefix)
+    run_env = {**env, "WINEPREFIX": prefix}
+    run_env.setdefault("WINEDEBUG", "-all")
+    try:
+        boot_env = {**run_env, "WINEDLLOVERRIDES": "mscoree=;mshtml="}
+        subprocess.run([wine, "wineboot", "-u"], env=boot_env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120, check=True)
+        subprocess.run([server, "-w"], env=run_env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120, check=True)
+        yield run_env
+    finally:
+        try:
+            subprocess.run([server, "-k"], env=run_env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+            time.sleep(1)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def writable(folder):
     """Falla ahora y no al guardar: enterarse al final perdería la medición entera."""
     os.makedirs(folder, exist_ok=True)
@@ -100,24 +162,48 @@ class Usage:
     """Suma lo leído del disco por los procesos del juego, sin saltos cuando aparece o se cierra uno."""
 
     def __init__(self):
-        self.last, self.read, self.peak_mb, self.wired_mb = {}, 0, None, None
+        self.last, self.read, self.peak_mb, self.wired_mb, self.breakdown, self.biggest_pid = {}, 0, None, None, None, None
+        self.last_cpu, self.cpu_ms = {}, 0.0
 
     def update(self, pids):
         """→ (MB del mayor, bytes leídos); None si no se vio ninguno o si alguno no se dejó leer"""
         now, unread = {}, {}
+        fast = macos.usage is _REAL_USAGE
         for pid in pids:
             try:
-                u = macos.usage(pid)
+                if fast:
+                    snap = macos.snapshot(pid)
+                    u = (snap.footprint_mb, snap.disk_read) if snap else None
+                else:
+                    snap, u = None, macos.usage(pid)
             except macos.Unreadable:
                 # se guarda lo último que se supo: al volver a leerlo se cuenta también lo de en medio
                 unread[pid] = self.last.get(pid)
                 continue
             if u:
                 now[pid] = u
-                self._note(pid)
+                if snap is not None:
+                    self.peak_mb = max(self.peak_mb or 0, snap.peak_mb)
+                    self.wired_mb = max(self.wired_mb or 0, snap.wired_mb)
+                    if snap.cpu_ns:
+                        prev_cpu = self.last_cpu.get(pid)
+                        if prev_cpu is not None and snap.cpu_ns >= prev_cpu:
+                            self.cpu_ms += (snap.cpu_ns - prev_cpu) / 1e6
+                        self.last_cpu[pid] = snap.cpu_ns
+                else:
+                    self._note(pid)
+        if now:
+            self.biggest_pid = max(now, key=lambda p: now[p][0])
         self.read += sum(u[1] - self.last[pid] for pid, u in now.items() if pid in self.last)
         self.last = {**{pid: read for pid, read in unread.items() if read is not None}, **{pid: u[1] for pid, u in now.items()}}
         return max((u[0] for u in now.values()), default=0), self.read if now and not unread else None
+
+    def capture_breakdown(self, pids):
+        """Foto única de `footprint` al terminar la medición, antes de cerrar el juego: nunca pausa los fotogramas."""
+        if not pids:
+            return
+        target = self.biggest_pid if self.biggest_pid in pids else pids[-1]
+        self.breakdown = macos.memory_breakdown(target)
 
 
     def _note(self, pid):
@@ -139,7 +225,7 @@ def decompressed():
 
 def sample(usage, pids):
     size, read = usage.update(pids)
-    return Sample(time.time() * 1000, read, macos.swap_pages_read(), macos.pressure(), size)
+    return Sample(time.time() * 1000, read, macos.swap_pages_read(), macos.pressure(), size, round(usage.cpu_ms, 2))
 
 
 def follow(samples, usage, pids):
@@ -161,7 +247,10 @@ def close(pids):
 
 def _close(pids):
     for sign in (signal.SIGTERM, signal.SIGKILL):
-        for pid in pids():
+        found = pids()
+        if not found:
+            return
+        for pid in found:
             try:
                 os.kill(pid, sign)
             except ProcessLookupError:
@@ -248,6 +337,7 @@ def record_external(command, exe, timeout, stop, usage=None):
                     break
             follow(samples, usage, pids)
             stop.wait(PERIOD_S)
+        usage.capture_breakdown(pids)
     finally:
         close(running)
     return samples, end, None
@@ -280,6 +370,7 @@ def record(command, env, exe, timeout, stop, usage=None):
                 break
             follow(samples, usage, pids)
             stop.wait(PERIOD_S)
+        usage.capture_breakdown(pids)
     finally:
         end_launcher(game)
         close(running)
@@ -312,12 +403,40 @@ def silent_end(frames_ms, samples):
     return round(max(0, alive[-1] - frames_ms[-1]) / 1000, 1) if alive and frames_ms else None
 
 
-def summarize(profile, exe, text, samples, end, code, timeout, limit_mb, usage=None, decompressed_mb=None):
+def save_raw(report_path, frames_ms, samples):
+    """Guarda fotogramas y muestras en un .raw.json.gz al lado del informe (~15–75 KB) para poder rejuzgar sin volver a jugar."""
+    base = report_path[:-5] if report_path.endswith(".json") else report_path
+    raw_path = base + ".raw.json.gz"
+    payload = {
+        "v": 1,
+        "frames_ms": [round(t, 2) for t in frames_ms],
+        "samples": [[round(s.t_ms, 1), s.disk_bytes, s.swap_pages, s.pressure, s.footprint_mb] for s in samples],
+    }
+    with gzip.open(raw_path, "wt", encoding="utf-8") as f:
+        json.dump(payload, f, separators=(",", ":"))
+    return os.path.basename(raw_path)
+
+
+def load_raw(report_path):
+    """Lee el .raw.json.gz asociado a un informe → (frames_ms, [Sample, ...])."""
+    with open(report_path, encoding="utf-8") as f:
+        rep = json.load(f)
+    name = rep.get("raw_readings")
+    if not name:
+        raise FileNotFoundError(t("the report has no saved raw readings"))
+    raw_path = os.path.join(os.path.dirname(os.path.abspath(report_path)), name)
+    with gzip.open(raw_path, "rt", encoding="utf-8") as f:
+        data = json.load(f)
+    return data["frames_ms"], [Sample(*row) for row in data["samples"]]
+
+
+def summarize(profile, exe, text, samples, end, code, timeout, limit_mb, usage=None, decompressed_mb=None, raw_readings=None):
     out = {"v": FORMAT, "layer": profile.id, "graphics_version": profile.graphics_version,
            "wine_version": profile.wine_version, "game": os.path.basename(exe), "end": end, "exit_code": code,
            "timeout_s": timeout, "limit_mb": limit_mb, "lowered_answers": None,
            "peak_mb": max(s.footprint_mb for s in samples) or None,
            "exact_peak_mb": usage and usage.peak_mb, "wired_peak_mb": usage and usage.wired_mb,
+           "memory_breakdown": usage and usage.breakdown, "raw_readings": raw_readings,
            "mb_every_10s": curve(samples),
            "max_pressure": max(s.pressure for s in samples),
            "game_disk_mb": max((s.disk_bytes or 0) for s in samples) >> 20,
@@ -337,7 +456,8 @@ def summarize(profile, exe, text, samples, end, code, timeout, limit_mb, usage=N
             "frames": len(trace.frames_ms), "median_frame_ms": round(median(gaps), 2) if gaps else None,
             "budget_queries": trace.budget_queries, "lowered_answers": trace.lowered, "graphics": graphics(trace.memory, trace.live_peak, trace.memory_at),
             "clean_end": trace.clean_end, "silent_end_s": silent_end(trace.frames_ms, samples), "swap_between_stutters": round(v.chance_step, 3),
-            "stutters": [{"at_s": round((s.at_ms - first) / 1000, 2), "ms": round(s.length_ms, 1), "swap": s.label}
+            "stutters": [{"at_s": round((s.at_ms - first) / 1000, 2), "ms": round(s.length_ms, 1), "swap": s.label,
+                          **({"cause": s.cause} if s.cause else {})}
                          for s in v.stutters]}
 
 
@@ -373,6 +493,8 @@ def table(r):
                        peak=f"{r['peak_mb']} MB" if r["peak_mb"] else unknown, pages=r["mac_swap_pages"]),
               "  " + tr("highest instant: {peak}   in use by the GPU at once, at most: {wired}   decompressed in RAM (whole Mac): {done}",
                        **{k: unknown if r[f] is None else f"{r[f]} MB" for k, f in (("peak", "exact_peak_mb"), ("wired", "wired_peak_mb"), ("done", "mac_decompressed_mb"))}),
+              *(["  " + tr("memory breakdown at end: own {own_mb} MB   graphics {graphics_mb} MB   other {other_mb} MB", **r["memory_breakdown"])]
+                if r.get("memory_breakdown") else []),
               "  " + tr("\"Coincides\" does not prove that swap is the cause.")]
     return "\n".join(lines)
 
@@ -434,41 +556,51 @@ def main(argv=None):
     stop = threading.Event()
     on_stop(lambda *_: stop.set())
     usage, before = Usage(), decompressed()
-    with tempfile.TemporaryDirectory() as tmp:
-        trace = os.path.join(tmp, "trace.jsonl")
-        asked = {**os.environ, **profile.environment(root)}
-        overrides = asked.get("WINEDLLOVERRIDES", "")
-        windows_trace = "Z:" + trace.replace("/", "\\")
-        env = {**asked, "MEMGOV_TRACE": windows_trace,
-               "WINEDLLOVERRIDES": (overrides + ";" if overrides else "") + "dxgi=n,b"}
-        env.pop("MEMGOV_LIMIT_MB", None)
-        if a.limit_mb:
-            env["MEMGOV_LIMIT_MB"] = str(a.limit_mb)
-        try:
-            shutil.copyfile(wrapper, placed)
-            if a.launch:
-                with open(settings, "x", encoding="ascii") as f:
-                    f.write(f"[memgov]\ntrace={windows_trace}\n" + (f"limit_mb={a.limit_mb}\n" if a.limit_mb else ""))
-                samples, end, code = record_external(a.launch, exe, a.timeout, stop, usage)
-            else:
-                samples, end, code = record(command, env, exe, a.timeout, stop, usage)
-        except (OSError, subprocess.SubprocessError) as e:
-            # el juego no llegó a abrirse; después, un fallo al leer macOS solo deja un hueco
-            print(tr("not measured: {why}", why=show(e)), file=sys.stderr)
-            return 3
-        finally:
-            for path in (placed, settings):
-                if os.path.exists(path):
-                    os.remove(path)
-        text = ""
-        if os.path.exists(trace):
-            with open(trace, encoding="utf-8", errors="replace") as f:
-                text = f.read()
+    try:
+        with measurement_lock(), tempfile.TemporaryDirectory() as tmp:
+            trace = os.path.join(tmp, "trace.jsonl")
+            asked = {**os.environ, **profile.environment(root)}
+            overrides = asked.get("WINEDLLOVERRIDES", "")
+            windows_trace = "Z:" + trace.replace("/", "\\")
+            env = {**asked, "MEMGOV_TRACE": windows_trace,
+                   "WINEDLLOVERRIDES": (overrides + ";" if overrides else "") + "dxgi=n,b"}
+            env.pop("MEMGOV_LIMIT_MB", None)
+            if a.limit_mb:
+                env["MEMGOV_LIMIT_MB"] = str(a.limit_mb)
+            try:
+                shutil.copyfile(wrapper, placed)
+                if a.launch:
+                    with open(settings, "x", encoding="ascii") as f:
+                        f.write(f"[memgov]\ntrace={windows_trace}\n" + (f"limit_mb={a.limit_mb}\n" if a.limit_mb else ""))
+                    samples, end, code = record_external(a.launch, exe, a.timeout, stop, usage)
+                else:
+                    with temporary_prefix(root, env) as run_env:
+                        samples, end, code = record(command, run_env, exe, a.timeout, stop, usage)
+            finally:
+                for path in (placed, settings):
+                    if os.path.exists(path):
+                        os.remove(path)
+            text = ""
+            if os.path.exists(trace):
+                with open(trace, encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+    except (OSError, subprocess.SubprocessError) as e:
+        # el juego no llegó a abrirse; después, un fallo al leer macOS solo deja un hueco
+        print(tr("not measured: {why}", why=show(e)), file=sys.stderr)
+        return 3
     after = decompressed()
     # las páginas de un Mac con Apple Silicon son de 16 KB
     unpacked = None if None in (before, after) else (after - before) >> 6
     r = summarize(profile, exe, text, samples, end, code, a.timeout, a.limit_mb, usage, unpacked)
     path = save(a.out, profile.id, r)
+    try:
+        trace_parsed = parse(text) if text else None
+        raw_name = save_raw(path, trace_parsed.frames_ms if trace_parsed else [], samples)
+        r["raw_readings"] = raw_name
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(r, f, ensure_ascii=False, indent=1)
+    except (NotMeasured, TraceError, OSError):
+        pass
     print(table(r) + "\n  " + tr("report: {path}", path=path))
     return 0 if r["status"] == "measured" else 3
 

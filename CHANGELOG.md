@@ -2,6 +2,25 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.7.0] - 2026-12-31
+
+A baseline saved with 0.6.0 does not have the new probes: save a new one to watch them (or pass `--allow-diff` for an indicative comparison).
+
+### Added
+- `memgov exam` has three more probes for DirectX 12:
+  - `record12`: whether what long lists took comes back once the game lets go of them and of their allocators.
+  - `indirect12`: how much finished lists hold when the GPU decides how many draws there are.
+  - `pipelines12`: graphics pipelines with input layouts made and let go over three laps.
+- `memgov exam` execution modes (`--mode deterministic|quick|daily|precise`), area filters (`--group limits|memory|leaks|correctness`), `--dx 11|12`, `--allow-diff` for indicative baseline comparison across minor updates, and automatic temporary `WINEPREFIX` + global measurement lock.
+- `memgov clean`: dry-run by default; with `--yes`, removes orphan `doctor` caches, stale temporary Wine prefixes and (with `--screenshots`) discarded PNGs without touching `.json` reports.
+- `memgov observe`: end-of-session macOS `footprint` memory breakdown (`memory_breakdown`: `own_mb`, `graphics_mb`, `other_mb`, `total_mb`), saved raw time series (`.raw.json.gz`), and non-swap stutter classification (`cause`: `swap`, `disk`, `cpu`, `waiting`).
+- `memgov compare --before ... --after ...` and `memgov auto --root-b/--target-b` for A vs B build/layer comparison (using `footprint` `own_mb` when available), plus `sidescreen attach --name` support with PID fallback.
+- `memgov live`: local zero-dependency web dashboard (HTTP + SSE) to inspect saved reports, RAM timelines, memory breakdowns and A vs B comparisons without affecting Wine or the GPU.
+- `demos.exe` (`demos32.exe`, `demosarm64.exe`): unified catalog of 18 interactive visual demos with integrated 5×7 bitmap HUD baked into `.bmp`, keyboard knobs (`+/-`, `Space`, `W`, `R`, `S`), and JSON metrics output.
+- `memgov mcp`: `exam` now accepts `mode`, `group`, `dx`, `size_mb`, `seed`, `timeout`, and `allow_diff`; `compare` supports `before`/`after`; added read-only `exam_compare` tool.
+- `probes/gallery.py lists|indirect`: the same two in a window, along time.
+- `probes/check_exam.py` has 8 more planted cases, 58 in all.
+
 ## [0.6.0] - 2026-12-29
 
 Six more probes, ARM64 programs, and a measurement that survives what fails midway. Python 3.12 or newer is needed. A baseline saved with 0.5.0 is refused: save a new one.

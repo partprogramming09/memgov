@@ -177,6 +177,12 @@ HRESULT Pipeline(ID3D12Device *self, const D3D12_COMPUTE_PIPELINE_STATE_DESC *de
   return real_pipeline(self, desc, id, out);
 }
 
+HRESULT (*real_gfx_pipeline)(ID3D12Device *, const D3D12_GRAPHICS_PIPELINE_STATE_DESC *, REFIID, void **);
+HRESULT GfxPipeline(ID3D12Device *self, const D3D12_GRAPHICS_PIPELINE_STATE_DESC *desc, REFIID id, void **out) {
+  Hoard();
+  return real_gfx_pipeline(self, desc, id, out);
+}
+
 HRESULT (*real_fence)(ID3D12Device *, UINT64, D3D12_FENCE_FLAGS, REFIID, void **);
 HRESULT NewFence(ID3D12Device *self, UINT64 value, D3D12_FENCE_FLAGS flags, REFIID id, void **out) {
   Hoard();
@@ -196,6 +202,32 @@ void Sampler(ID3D12Device *self, const D3D12_SAMPLER_DESC *desc, D3D12_CPU_DESCR
     ours.MinLOD -= 1 / 64.f;
   made++;
   real_sampler(self, &ours, at);
+}
+
+// Memoria que la capa gasta por cada asignador: «lists_kept» no la suelta nunca; las demás, al soltarlo el juego.
+std::vector<std::pair<void *, LPVOID>> recordings;
+
+HRESULT (*real_allocator)(ID3D12Device *, D3D12_COMMAND_LIST_TYPE, REFIID, void **);
+HRESULT Allocator(ID3D12Device *self, D3D12_COMMAND_LIST_TYPE type, REFIID id, void **out) {
+  static UINT made;
+  constexpr UINT bytes = 8 << 20;
+  const HRESULT hr = real_allocator(self, type, id, out);
+  if (SUCCEEDED(hr) && !Is("lists_light")) {
+    const LPVOID memory = VirtualAlloc(nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!memory)
+      Fail("VirtualAlloc", HRESULT_FROM_WIN32(GetLastError()));
+    Fill(memory, bytes, 9000 + made++);
+    recordings.push_back({*out, memory});
+  }
+  return hr;
+}
+
+ULONG (*real_release)(ID3D12CommandAllocator *);
+ULONG Release(ID3D12CommandAllocator *self) {
+  const ULONG left = real_release(self);
+  if (!left)
+    std::erase_if(recordings, [&](const auto &r) { return r.first == self && (Is("lists_kept") || VirtualFree(r.second, 0, MEM_RELEASE)); });
+  return left;
 }
 
 bool no_memory;
@@ -271,13 +303,19 @@ void Install(const std::string &name) {
   } else if (name.ends_with("12")) {
     twelve = new Twelve;
     // menos que el tope de cualquier Mac: así el caso sano sale sano aunque la capa de debajo se quede corta
-    sampler_count = 512, heap_count = 12;
+    sampler_count = 512, heap_count = 12, record_calls = 100, indirect_max = 16;
+    if (name == "record12" || name == "indirect12") {
+      Replace(twelve->device.Get(), &ID3D12Device::CreateCommandAllocator, reinterpret_cast<void *>(Allocator), real_allocator);
+      Replace(twelve->allocator.Get(), &ID3D12CommandAllocator::Release, reinterpret_cast<void *>(Release), real_release);
+    }
     if (Is("samplers_no_memory") || Is("heaps_no_memory"))
       Replace(twelve->device.Get(), &ID3D12Device::CreateCommittedResource, reinterpret_cast<void *>(Spare), real_spare);
     if (name == "cycles12")
       Replace(twelve->device.Get(), &ID3D12Device::CreateFence, reinterpret_cast<void *>(NewFence), real_fence);
     if (name == "shaders12")
       Replace(twelve->device.Get(), &ID3D12Device::CreateComputePipelineState, reinterpret_cast<void *>(Pipeline), real_pipeline);
+    if (name == "pipelines12")
+      Replace(twelve->device.Get(), &ID3D12Device::CreateGraphicsPipelineState, reinterpret_cast<void *>(GfxPipeline), real_gfx_pipeline);
     if (name == "samplers12") {
       Replace(twelve->device.Get(), &ID3D12Device::CreateDescriptorHeap, reinterpret_cast<void *>(Descriptors), real_descriptors);
       Replace(twelve->device.Get(), &ID3D12Device::CreateSampler, reinterpret_cast<void *>(Sampler), real_sampler);

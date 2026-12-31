@@ -154,7 +154,11 @@ def play(observer, exe, route, shots, title, in_place=False):
     changes, laps = [], 0
     # con el Mac bloqueado macOS no deja mover ventanas, pero las teclas y las capturas sí llegan
     where = ["--in-place"] if in_place else ["--size", size] if size else []
-    screen("attach", pids[-1], *where, "--seconds", 7200)
+    try:
+        # sidescreen 0.4.0+ admite adjuntar por nombre de proceso; si es una versión anterior, usa el PID
+        screen("attach", "--name", name, *where, "--seconds", 7200)
+    except ToolError:
+        screen("attach", pids[-1], *where, "--seconds", 7200)
     try:
         screen("say", title)
         do(start)
@@ -185,8 +189,10 @@ def one(side, a, route, folder, title):
         subprocess.run(a.before, shell=True, check=True, timeout=300)
     shots = os.path.join(folder, "shots")
     os.makedirs(shots)
-    command = [sys.executable, "-m", "memgov.observe", "--target", os.path.abspath(a.target),
-               *(["--launch", a.launch] if a.launch else ["--root", os.path.abspath(a.root)]),
+    target = os.path.abspath(a.target_b or a.target) if side == "after" else os.path.abspath(a.target)
+    root = os.path.abspath(a.root_b or a.root) if side == "after" else (os.path.abspath(a.root) if a.root else None)
+    command = [sys.executable, "-m", "memgov.observe", "--target", target,
+               *(["--launch", a.launch] if a.launch else ["--root", root]),
                "--timeout", str(a.timeout), "--out", folder]
     if side == "limited":
         command += ["--limit-mb", str(a.limit_mb)]
@@ -223,6 +229,8 @@ def main(argv=None):
     p = argparse.ArgumentParser(prog="memgov.auto", description=tr("Plays a route by itself, without and with a limit in turns, and compares the memory of both."))
     p.add_argument("--target", required=True, help=tr("card of the layer (layers/*.json)"))
     p.add_argument("--root", help=tr("folder where it is installed; not needed with --launch"))
+    p.add_argument("--target-b", help=tr("second layer card, to compare two versions or layers instead of using --limit-mb"))
+    p.add_argument("--root-b", help=tr("folder of the second version or layer, to compare A vs B"))
     p.add_argument("--launch", help=tr("command that opens the game another way, such as Steam"))
     p.add_argument("--route", required=True, help=tr("route of the game (routes/*.json)"))
     p.add_argument("--limit-mb", type=int, default=1024)
@@ -250,19 +258,30 @@ def main(argv=None):
         with open(a.route, encoding="utf-8") as f:
             route = load_route(f.read())
         read(a.target)
+        if a.target_b:
+            read(a.target_b)
         writable(a.out)
     except (OSError, UnicodeDecodeError, RouteError, ProfileError) as e:
         p.error(show(e))
     if not os.path.isfile(a.exe):
         p.error(tr("{path} does not exist", path=a.exe))
+    build_mode = bool(a.root_b or a.target_b)
+    if build_mode and a.launch:
+        p.error(tr("--root-b and --target-b cannot be used with --launch"))
     # así una orden de cerrar pasa por la misma limpieza que Ctrl+C
     on_stop(signal.default_int_handler)
     out = os.path.abspath(tempfile.mkdtemp(prefix=time.strftime("%Y%m%d-%H%M%S-"), dir=a.out))
-    good = {"base": [], "limited": []}
-    for i, side in enumerate(order(a.pairs), 1):
+    names = ("before", "after") if build_mode else ("base", "limited")
+    good = {names[0]: [], names[1]: []}
+    turns = [names[0] if s == "base" else names[1] for s in order(a.pairs)]
+    for i, side in enumerate(turns, 1):
         folder = os.path.join(out, f"{i}-{side}")
         os.makedirs(folder)
-        title = tr("Session {i} of {n}", i=i, n=2 * a.pairs) + ": " + (tr("the game believes there are {mb} MB", mb=a.limit_mb) if side == "limited" else tr("no limit"))
+        if build_mode:
+            label = tr("version A") if side == "before" else tr("version B")
+        else:
+            label = tr("the game believes there are {mb} MB", mb=a.limit_mb) if side == "limited" else tr("no limit")
+        title = tr("Session {i} of {n}", i=i, n=2 * a.pairs) + ": " + label
         print(f"{time.strftime('%H:%M:%S')} {title}", flush=True)
         try:
             path, bad = one(side, a, route, folder, title)
@@ -278,6 +297,8 @@ def main(argv=None):
     if not all(good.values()):
         print(tr("inconclusive: one side has no valid session"))
         return 3
+    if build_mode:
+        return compare.main(["--before", *good["before"], "--after", *good["after"]])
     return compare.main(["--base", *good["base"], "--limited", *good["limited"]])
 
 

@@ -17,7 +17,7 @@ OFFERS = [("reclaim_lies", BLAME, "it changed (1 of 16)"), ("reclaim_silent", BL
           ("reclaim_admits", FINE, ""), ("reclaim_true_is_2", FINE, ""), ("reclaim_answers", FINE, ""), ("offer_absent", ("not implemented",), ""), ("offer_gpu_lost", ("inconclusive",), "lost the graphics")]
 CASES = [("mem_reset", "undo_lies", BLAME, "it changed (1 of 16)"), ("mem_reset", "reset_neighbours", BLAME, "had to keep"), ("mem_reset", "reset_frees", ("passes",), ""),
          ("mem_reset", "reset_uncounted", ("improvable",), "written again"), ("mem_reset", "reset_unlocks", BLAME, "protection of read-only"),
-         *((probe, *case) for probe in ("cycles11", "cycles12", "shaders11", "shaders12") for case in (("grows", ("improvable",), "it keeps some"),
+         *((probe, *case) for probe in ("cycles11", "cycles12", "shaders11", "shaders12", "pipelines12") for case in (("grows", ("improvable",), "it keeps some"),
                                        # las capas de verdad ya guardan algo de cada shader de DX11: con esa base no puede salir limpio
                                        ("hoards", FINE if probe == "shaders11" else ("passes",), ""))),
          *((probe, *case) for probe in ("offer_texture", "offer_buffer") for case in OFFERS),
@@ -29,6 +29,8 @@ CASES = [("mem_reset", "undo_lies", BLAME, "it changed (1 of 16)"), ("mem_reset"
          ("samplers12", "samplers_refused", BLAME, "refuses a valid call"), ("samplers12", "samplers_no_memory", ("inconclusive",), "CreateDescriptorHeap"),
          ("timestamps12", "heaps_run_out", ("improvable",), "6 of 12"), ("timestamps12", "heaps_blank", BLAME, "1 of 12"), ("timestamps12", "heaps_same_time", ("passes",), ""),
          ("timestamps12", "heaps_absent", ("not implemented",), ""), ("timestamps12", "heaps_no_memory", ("inconclusive",), "CreateQueryHeap"),
+         ("record12", "lists_kept", ("improvable",), "it keeps"), ("record12", "lists_freed", ("passes",), "gave the memory back"), ("record12", "lists_light", ("passes",), "take only"),
+         ("indirect12", "lists_kept", ("improvable",), "it keeps"), ("indirect12", "lists_freed", ("improvable",), "gives them back"), ("indirect12", "lists_light", ("passes",), "take only"),
          ("budget", "budget_zero", BLAME, "no memory limit"), ("budget", "budget_too_much", ("improvable",), "1048576 MB"),
          ("budget", "budget_twice", ("improvable",), "for both")]
 

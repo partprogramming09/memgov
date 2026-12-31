@@ -19,7 +19,7 @@ from .profile import ProfileError, read
 from .observe import writable
 from .text import tr
 from .exam import PLAIN
-from .verdict import PROBES
+from .verdict import GROUPS, MODES, PROBES, NotComparable, diff as diff_exams, gate as gate_exams
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CARDS = os.path.join(HERE, "layers")
@@ -68,10 +68,19 @@ TOOLS = {
     "layers": ("Lists the cards of the layers memgov knows. A card says how a layer launches a program, not where it is installed: ask the user for that folder.", {}, (), True),
     "doctor": ("Says whether this Mac is ready to measure with a layer, and what is missing. Takes about 20 s.", {**LAYER, "wait_s": WAIT}, ("card", "root"), False),
     "exam": ("Examines a layer without any game: does it give back the memory a game releases, and does it tell the truth about its content? "
-             "All the probes with 5 runs take about 12 minutes. For a quick look: one probe and runs=1.",
-             {**LAYER, "probes": many("only these; without it, all the ones the layer can run. " + "; ".join(f"{n}: {PLAIN[n]}" for n in PROBES), enum=list(PROBES)), "arch": text("kind of program; i386 examines the 32-bit part and aarch64 the ARM64 one, if the card lists them", enum=["x86_64", "i386", "aarch64"]),
-              "runs": whole("repetitions of each probe, 5 by default", 1, 50),
-              "baseline": text("path of an earlier report of this same Mac and layer: tells only whether something got worse since"), "out": OUT, "wait_s": WAIT}, ("card", "root"), False),
+             "Use mode='deterministic' or 'quick' for fast checks, 'daily' (3 runs) for day-to-day, or 'precise' (5 runs).",
+             {**LAYER, "probes": many("only these; without it, all the ones the layer can run. " + "; ".join(f"{n}: {PLAIN[n]}" for n in PROBES), enum=list(PROBES)),
+              "mode": text("execution mode", enum=list(MODES)),
+              "group": many("only probes in these areas", enum=list(GROUPS)),
+              "dx": text("only probes for this Direct3D version", enum=["11", "12"]),
+              "arch": text("kind of program; i386 examines the 32-bit part and aarch64 the ARM64 one, if the card lists them", enum=["x86_64", "i386", "aarch64"]),
+              "runs": whole("repetitions of each probe", 1, 50),
+              "size_mb": whole("allocation size in MB per probe (default 256)", 32, 2048),
+              "seed": whole("seed for reproducible test data", 0, 1000000000),
+              "timeout": whole("seconds before cutting off a stuck probe (default 90)", 10, 1800),
+              "baseline": text("path of an earlier report of this same Mac and layer: tells only whether something got worse since"),
+              "allow_diff": {"type": "boolean", "description": "allow minor version/macOS/RAM differences when comparing against baseline"},
+              "out": OUT, "wait_s": WAIT}, ("card", "root"), False),
     "observe": ("Opens a game and says whether its stutters coincide with reads from swap, and how much graphics memory it creates and destroys. Somebody has to play meanwhile. "
                 "Ask the user first; never with anti-cheat games.",
                 {**LAYER, "exe": text("path of the .exe"), "args": many("arguments of the game"), "seconds": whole("how long to measure before closing the game, 600 by default", 5, 7200),
@@ -83,8 +92,13 @@ TOOLS = {
     "release": ("From reports of observe: did the game release graphics memory while it was played?",
                 {"reports": many("paths of the reports"), "from_s": {"type": "number", "description": "second when loading ends: what is destroyed while loading says nothing about playing", "minimum": 0}},
                 ("reports", "from_s"), True),
-    "compare": ("From reports of observe of the same game: does it use less memory when told there is less?",
-                {"base": many("reports without limit_mb"), "limited": many("reports with limit_mb")}, ("base", "limited"), True),
+    "compare": ("From reports of observe of the same game: compares base vs limited (--limit-mb), or before vs after (two builds/layers).",
+                {"base": many("reports without limit_mb"), "limited": many("reports with limit_mb"),
+                 "before": many("reports of version A"), "after": many("reports of version B")}, (), True),
+    "exam_compare": ("Compares two saved exam reports and lists verdict changes without running any probe.",
+                     {"baseline": text("path of the earlier exam report"), "current": text("path of the newer exam report"),
+                      "allow_diff": {"type": "boolean", "description": "allow minor macOS/memgov/layer differences as notes"}},
+                     ("baseline", "current"), True),
 }
 
 MEANINGS = {
@@ -231,11 +245,28 @@ class Server:
 
     def exam(self, a):
         options, root = layer(a)
-        options += [f"--probe={p}" for p in a.get("probes", ())] + [f"--runs={a.get('runs', 5)}"]
+        options += [f"--probe={p}" for p in a.get("probes", ())]
+        if "mode" in a:
+            options.append(f"--mode={a['mode']}")
+        options += [f"--group={g}" for g in a.get("group", ())]
+        if "dx" in a:
+            options.append(f"--dx={a['dx']}")
+        if "runs" in a:
+            options.append(f"--runs={a['runs']}")
+        elif "mode" not in a:
+            options.append("--runs=5")
+        if "size_mb" in a:
+            options.append(f"--size-mb={a['size_mb']}")
+        if "seed" in a:
+            options.append(f"--seed={a['seed']}")
+        if "timeout" in a:
+            options.append(f"--timeout={a['timeout']}")
         if "arch" in a:
             options.append(f"--arch={a['arch']}")
         if "baseline" in a:
             options.append(f"--baseline={existing('baseline', a['baseline'])}")
+        if a.get("allow_diff"):
+            options.append("--allow-diff")
         options.append(out_folder(a, "results/exam"))
         return self.measure("baseline" if "baseline" in a else "exam", a, ["exam", *options], root)
 
@@ -262,7 +293,33 @@ class Server:
         return self.read("release", [f"--from-s={a['from_s']}", *(existing("reports", r) for r in a["reports"])])
 
     def compare(self, a):
+        has_limit = "base" in a or "limited" in a
+        has_builds = "before" in a or "after" in a
+        if has_limit and has_builds:
+            raise Refused("use either base+limited or before+after, not both")
+        if has_builds:
+            if "before" not in a or "after" not in a:
+                raise Refused("before and after are both required")
+            return self.read("compare", ["--before", *(existing("before", r) for r in a["before"]), "--after", *(existing("after", r) for r in a["after"])])
+        if "base" not in a or "limited" not in a:
+            raise Refused("base and limited are both required")
         return self.read("compare", ["--base", *(existing("base", r) for r in a["base"]), "--limited", *(existing("limited", r) for r in a["limited"])])
+
+    def exam_compare(self, a):
+        base_path = existing("baseline", a["baseline"])
+        curr_path = existing("current", a["current"])
+        try:
+            with open(base_path, encoding="utf-8") as f:
+                base_rep = json.load(f)
+            with open(curr_path, encoding="utf-8") as f:
+                curr_rep = json.load(f)
+            rows, notes = diff_exams(base_rep, curr_rep, allow_diff=bool(a.get("allow_diff")))
+        except (OSError, ValueError, NotComparable) as e:
+            raise Refused(str(e))
+        code, worse, unclear = gate_exams(rows)
+        changes = [{"probe": p, "was": b, "now": n} for p, b, n in rows if b != n]
+        return {"state": "finished", "exit_code": code, "worse": worse, "unclear": unclear,
+                "changes": changes, "notes": [str(n) for n in notes]}
 
     def call(self, name, a):
         properties, required = TOOLS[name][1:3]

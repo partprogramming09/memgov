@@ -45,7 +45,7 @@ class TroubleTest(unittest.TestCase):
 
     def report(self):
         folder = os.path.join(self.tmp, "results")
-        (name,) = os.listdir(folder)
+        (name,) = [f for f in os.listdir(folder) if f.endswith(".json")]
         with open(os.path.join(folder, name)) as f:
             return json.load(f)
 

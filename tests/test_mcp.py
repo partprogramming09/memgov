@@ -93,7 +93,7 @@ class McpTest(unittest.TestCase):
         self.assertEqual(set(tools), set(mcp.TOOLS))
         for t in tools.values():
             self.assertLessEqual(set(t["inputSchema"]["required"]), set(t["inputSchema"]["properties"]))
-        self.assertEqual({n for n, t in tools.items() if t["annotations"]["readOnlyHint"]}, {"layers", "release", "compare"})
+        self.assertEqual({n for n, t in tools.items() if t["annotations"]["readOnlyHint"]}, {"layers", "release", "compare", "exam_compare"})
         # sin saber qué mira cada una, un agente eligió otra y dio por buena una capa que incumple
         about = tools["exam"]["inputSchema"]["properties"]["probes"]["description"]
         self.assertIn("offer_texture: Textures the game lends", about)

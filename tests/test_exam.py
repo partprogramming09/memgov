@@ -103,6 +103,15 @@ class SteadyTest(unittest.TestCase):
 
 
 class FollowTest(unittest.TestCase):
+    def test_enough_given_back(self):
+        # en las listas el tamaño lo pone la capa: 10 % de lo que subió, no de los MB pedidos
+        for probe, empty, filled, want in (("destroy12", 40, None, 65.6), ("record12", 40, 240, 60), ("indirect12", 40, 30, 40),
+                                           ("record12", 40, None, None), ("destroy11", None, 300, None)):
+            with self.subTest(probe=probe, empty=empty, filled=filled):
+                got = exam.enough(probe, 256, {"empty": {"mb": [1, empty]}, "filled": {"mb": [filled]}})
+                self.assertEqual(got if got is None else round(got, 1), want)
+        self.assertIsNone(exam.enough("record12", 256, {}))
+
     def test_how_long_it_keeps_reading(self):
         slow = [800] + [800 - 32 * (n // 2) for n in range(60)]
         for name, sizes, enough, last, seconds in (("poco a poco", slow, 60, 32, 240), ("se queda", [300] * 60, 60, 300, 30),

@@ -36,6 +36,24 @@ class BarsTest(unittest.TestCase):
         bars.settle(done)
         self.assertEqual(lines, ["0 50 50", "1 60 50", "2 69 50"])
 
+    def test_lists_are_drawn_along_time_and_kept_memory_stands_out(self):
+        empty = {"empty": {"mb": [50]}}
+        filled = {**empty, "filled": {"mb": [250]}}
+        gone = {**filled, "released": {"hr": 0}}
+        for probe, held in (("record12", 200), ("indirect12", 64)):
+            with self.subTest(probe):
+                lines, now = [], [100.0]
+                bars = gallery.TimeBars(probe, lines.append, lambda: now[0])
+                for at, mb, steps in ((90, 40, {}), (100, 50, empty), (100.1, 60, empty), (100.3, 250, filled), (101, 240, gone), (399, 60, gone),
+                                      # ya medido: lo que baje después es el programa cerrándose
+                                      (399.5, 0, {**gone, "released": {"hr": 0, "mb": [60]}}), (9999, 60, gone)):
+                    now[0] = at
+                    bars(mb, steps)
+                # la misma barra dos veces: vale la última; los huecos entre lecturas repiten la anterior
+                self.assertEqual(lines[:7], ["top 512", "0 0 0", "0 10 10", f"1 200 {held}", "2 200 20", "3 200 20", "4 190 20"])
+                self.assertEqual(lines[-1], f"{gallery.MOST_BARS - 1} 10 20")
+                self.assertEqual(len(lines), 2 + gallery.MOST_BARS)
+
 
 if __name__ == "__main__":
     unittest.main()

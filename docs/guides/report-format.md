@@ -21,7 +21,7 @@ Each measurement leaves one JSON file. `v` is the version of the format: a chang
 | `interrupted` | someone stopped it: do not trust what is missing |
 | `probes` | one entry per probe, below |
 
-Probes: `mem_reset`, `offer_texture`, `offer_buffer`, `destroy11`, `destroy12`, `reload11`, `reload12`, `evict12`, `cycles11`, `cycles12`, `shaders11`, `shaders12`, `samplers12`, `timestamps12`, `budget`. Each one has:
+Probes: `mem_reset`, `offer_texture`, `offer_buffer`, `destroy11`, `destroy12`, `reload11`, `reload12`, `evict12`, `cycles11`, `cycles12`, `shaders11`, `shaders12`, `pipelines12`, `samplers12`, `timestamps12`, `record12`, `indirect12`, `budget`. Each one has:
 
 | Field | Meaning |
 |---|---|
@@ -52,6 +52,8 @@ Probes: `mem_reset`, `offer_texture`, `offer_buffer`, `destroy11`, `destroy12`, 
 | `peak_mb`, `mb_every_10s` | memory of the game: highest, and one reading every 10 s, which can miss a short peak |
 | `exact_peak_mb` | highest memory macOS itself noted for the game: no peak is missed, and loading counts too |
 | `wired_peak_mb` | the most in use at once that cannot be compressed or swapped: in a game, almost all of it is what the GPU is using. Read every so often, so it can miss a peak. It is not a leak detector: it drops when the GPU rests |
+| `memory_breakdown` | end-of-session snapshot from macOS `footprint` (`total_mb`, `own_mb`, `graphics_mb`, `other_mb`), taken once after frame counting stops so it never pauses the game; `null` if unavailable |
+| `raw_readings` | basename of the companion `.raw.json.gz` file with `frames_ms` and `samples` saved next to the report, so rules can be re-run without playing again; `null` if not saved |
 | `mac_decompressed_mb` | memory the whole Mac had to unpack during the session. A lot of it means the Mac was short of RAM even with no swap; it cannot be matched to one stutter |
 | `mac_gpu_limit_mb` | limit of graphics memory set by hand; 0 is the one macOS brings |
 | `max_pressure`, `mac_swap_pages` | of the whole Mac, not only the game |
@@ -66,7 +68,7 @@ Only when the wrapper could be read:
 | `clean_end` | the last lines arrived |
 | `silent_end_s` | seconds the game stayed open after its last frame; `null` if its memory was never read. A frozen game shows no more stutters: a high number means frozen, loading, minimized or slow to close |
 | `swap_between_stutters` | share of calm readings that also had swap: the higher, the less a coincidence means |
-| `stutters` | each with `at_s`, `ms` and `swap`: `coincides`, `does not coincide` or `inconclusive`, which includes reading from disk less than 1 KB per ms of stutter: too little to explain it |
+| `stutters` | each with `at_s`, `ms`, `swap` (`coincides`, `does not coincide` or `inconclusive`, which includes reading from disk less than 1 KB per ms of stutter: too little to explain it) and optional `cause` (`swap`, `disk`, `cpu` or `waiting`) |
 | `graphics` | what the game created, below; `null` if the layer does not let it be counted |
 
 | `graphics` | Meaning |

@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 from . import macos
-from .exam import EXAM
+from .exam import EXAM, forget
 from .observe import close, end_launcher, left_behind
 from .profile import ProfileError, read
 from .text import cause, show, t, tr
@@ -17,11 +17,13 @@ OK, WARNING, MISSING = t("ok"), t("warning"), t("missing")
 BUILD = os.path.dirname(EXAM)
 # un prefijo de Wine nuevo más los programas de prueba
 FREE_GB = 2
+# por encima, los tirones de un juego ya se mezclan con el swap previo (Octopath: 91 vs 0)
+SWAP_WARN_MB = 4096
 # arrancar en frío tarda hasta 15 s en las capas probadas
 TRIAL_S = 40
 
 
-def checks(target, root, env, machine=platform.machine, system=platform.system, pressure=macos.pressure, free=lambda: shutil.disk_usage("/").free, game=None):
+def checks(target, root, env, machine=platform.machine, system=platform.system, pressure=macos.pressure, free=lambda: shutil.disk_usage("/").free, game=None, swap=macos.swap_used_mb):
     """→ [(estado, qué se miró, cómo arreglarlo)]; estado: OK, WARNING o MISSING"""
     out = []
 
@@ -37,6 +39,13 @@ def checks(target, root, env, machine=platform.machine, system=platform.system, 
         except macos.Unreadable:
             calm = False
         add(calm, t("memory of the Mac without warnings"), t("close programs: with little free memory the result is worthless"), WARNING)
+        try:
+            used_swap = swap()
+        except macos.Unreadable:
+            used_swap = None
+        if used_swap is not None:
+            add(used_swap < SWAP_WARN_MB, t("Mac swap below {mb} MB", mb=SWAP_WARN_MB),
+                t("the Mac already has {mb} MB in swap: close programs before measuring", mb=used_swap), WARNING)
     add(free() >= FREE_GB << 30, t("at least {gb} GB free on the disk", gb=FREE_GB), t("free some space"), WARNING)
     prefix = env.get("WINEPREFIX")
     add(bool(prefix), t("WINEPREFIX of its own"), t("without it your usual Wine is used: export WINEPREFIX=$(mktemp -d)"), WARNING)
@@ -79,6 +88,7 @@ def trial(profile, root, exam, seconds=TRIAL_S):
             finally:
                 end_launcher(game)
                 close(lambda: macos.pids_running(name, {os.getpid()}))
+                forget(name)
         with open(said, "rb") as f:
             return b"ERR usage: exam" in f.read()
 

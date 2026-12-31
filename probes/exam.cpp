@@ -481,7 +481,7 @@ int Evict12(UINT parts) {
   return 0;
 }
 
-ComPtr<ID3DBlob> Compile(const std::string &text) {
+ComPtr<ID3DBlob> Compile(const std::string &text, const char *kind = "cs_5_0") {
   // se busca al usarlo: si faltara, solo fallarían las pruebas con shaders y no todas
   static const FARPROC found = [] {
     const HMODULE library = LoadLibraryW(L"d3dcompiler_47.dll");
@@ -490,7 +490,7 @@ ComPtr<ID3DBlob> Compile(const std::string &text) {
   if (!found)
     Fail("d3dcompiler_47", HRESULT_FROM_WIN32(GetLastError()));
   ComPtr<ID3DBlob> code, errors;
-  TRY("D3DCompile", reinterpret_cast<pD3DCompile>(reinterpret_cast<void *>(found))(text.data(), text.size(), nullptr, nullptr, nullptr, "main", "cs_5_0", 0, 0, &code, &errors));
+  TRY("D3DCompile", reinterpret_cast<pD3DCompile>(reinterpret_cast<void *>(found))(text.data(), text.size(), nullptr, nullptr, nullptr, "main", kind, 0, 0, &code, &errors));
   return code;
 }
 
@@ -658,6 +658,47 @@ int Shaders12() {
       gpu.list->Dispatch(1, 1, 1);
       gpu.Run();
     }
+  }, [&] { gpu.Draw(); });
+}
+
+UINT pipeline12_count = 400;
+
+// Pipelines gráficos con input layout: atrapa memoria retenida por PSO gráfico (como en Monster Hunter Rise).
+int Pipelines12() {
+  Twelve gpu;
+  const auto vs = Compile(
+      "struct VSIn { float3 p : POSITION; float3 n : NORMAL; float2 uv : TEXCOORD0; float4 c : COLOR0; };\n"
+      "float4 main(VSIn i) : SV_Position { return float4(i.p + i.n * 0.01, 1.0) + i.c * 0.0 + float4(i.uv, 0, 0) * 0.0; }\n",
+      "vs_5_0");
+  const auto ps = Compile("float4 main() : SV_Target { return float4(0.2, 0.5, 0.9, 1.0); }\n", "ps_5_0");
+  const D3D12_ROOT_SIGNATURE_DESC layout{0, nullptr, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+  ComPtr<ID3DBlob> signature, errors;
+  ComPtr<ID3D12RootSignature> root;
+  TRY("D3D12SerializeRootSignature", D3D12SerializeRootSignature(&layout, D3D_ROOT_SIGNATURE_VERSION_1, &signature, &errors));
+  TRY("CreateRootSignature", gpu.device->CreateRootSignature(0, signature->GetBufferPointer(), signature->GetBufferSize(), IID_PPV_ARGS(&root)));
+  const D3D12_INPUT_ELEMENT_DESC elems[4] = {
+      {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+      {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+      {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+      {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 32, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+  };
+  return Laps(pipeline12_count, [&](UINT lap) {
+    std::vector<ComPtr<ID3D12PipelineState>> kept(pipeline12_count);
+    for (UINT i = 0; i < pipeline12_count; i++) {
+      D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
+      desc.pRootSignature = root.Get();
+      desc.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
+      desc.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
+      desc.InputLayout = {elems, 4};
+      desc.SampleMask = ~0u, desc.SampleDesc.Count = 1;
+      desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+      desc.RasterizerState.CullMode = ((lap + i) & 1) ? D3D12_CULL_MODE_BACK : D3D12_CULL_MODE_NONE;
+      desc.BlendState.RenderTarget[0].RenderTargetWriteMask = static_cast<UINT8>(1 + ((lap * pipeline12_count + i) % 15));
+      desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+      desc.NumRenderTargets = 1, desc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+      TRY("CreateGraphicsPipelineState", gpu.device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&kept[i])));
+    }
+    gpu.Draw();
   }, [&] { gpu.Draw(); });
 }
 
@@ -861,6 +902,148 @@ int Timestamps12() {
   return 0;
 }
 
+// Lo que graba una lista vive en su asignador. Al reiniciarlo puede no encoger, pero aquí se suelta entero:
+// https://learn.microsoft.com/windows/win32/direct3d12/recording-command-lists-and-bundles
+struct Recorded {
+  ComPtr<ID3D12CommandAllocator> allocator;
+  ComPtr<ID3D12GraphicsCommandList> list;
+};
+
+UINT record_calls = 50000, indirect_max = 8192;
+constexpr UINT kRecordLists = 16, kIndirectLists = 32, kIndirectReal = 8;
+
+ComPtr<ID3D12RootSignature> Root(Twelve &gpu, const D3D12_ROOT_SIGNATURE_DESC &layout) {
+  ComPtr<ID3DBlob> signature, errors;
+  ComPtr<ID3D12RootSignature> root;
+  TRY("D3D12SerializeRootSignature", D3D12SerializeRootSignature(&layout, D3D_ROOT_SIGNATURE_VERSION_1, &signature, &errors));
+  TRY("CreateRootSignature", gpu.device->CreateRootSignature(0, signature->GetBufferPointer(), signature->GetBufferSize(), IID_PPV_ARGS(&root)));
+  return root;
+}
+
+// Cada ronda graba `lists` listas, las ejecuta y las suelta con sus asignadores; se mide la última, con lo que dejaron las anteriores.
+int Lists(Twelve &gpu, UINT lists, const std::function<void(ID3D12GraphicsCommandList *)> &record) {
+  auto draw = [&] { gpu.Draw(); };
+  auto make = [&] {
+    Recorded out;
+    TRY("CreateCommandAllocator", gpu.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&out.allocator)));
+    TRY("CreateCommandList", gpu.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, out.allocator.Get(), nullptr, IID_PPV_ARGS(&out.list)));
+    return out;
+  };
+  SendAndWait("empty", "", draw);
+  for (int round = 1; round <= kRounds; round++) {
+    std::vector<Recorded> kept;
+    for (UINT i = 0; i < lists; i++) {
+      kept.push_back(make());
+      record(kept[i].list.Get());
+      TRY("Close", kept[i].list->Close());
+      ID3D12CommandList *one[] = {kept[i].list.Get()};
+      gpu.queue->ExecuteCommandLists(1, one);
+      // espera a la gráfica: ninguna lista está en uso cuando se mide ni cuando se suelta
+      draw();
+    }
+    if (round == kRounds)
+      SendAndWait("filled", "", draw);
+    kept.clear();
+    for (int i = 0; i < 40; i++)
+      draw();
+  }
+  SendAndWait("released", Hr("hr", S_OK), draw);
+  return 0;
+}
+
+int Record12() {
+  Twelve gpu;
+  const auto code = Compile("cbuffer c : register(b0) { uint4 v[4]; };\nRWByteAddressBuffer seen : register(u0);\n"
+                            "[numthreads(1, 1, 1)] void main() { seen.Store(0, v[0].x + v[3].w); }\n");
+  D3D12_ROOT_PARAMETER part[2]{};
+  part[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, part[0].Constants = {0, 0, 16};
+  part[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+  const auto root = Root(gpu, {2, part, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE});
+  D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+  desc.pRootSignature = root.Get(), desc.CS = {code->GetBufferPointer(), code->GetBufferSize()};
+  ComPtr<ID3D12PipelineState> pipeline;
+  TRY("CreateComputePipelineState", gpu.device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&pipeline)));
+  auto seen = gpu.Create({D3D12_RESOURCE_DIMENSION_BUFFER, 0, 65536, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS},
+                         D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
+  auto record = [&](ID3D12GraphicsCommandList *list, UINT calls) {
+    list->SetComputeRootSignature(root.Get());
+    list->SetPipelineState(pipeline.Get());
+    list->SetComputeRootUnorderedAccessView(1, seen->GetGPUVirtualAddress());
+    for (UINT i = 0; i < calls; i++) {
+      // constantes distintas cada vez: así la capa no puede guardar una sola copia
+      uint32_t v[16];
+      Fill(v, sizeof v, i);
+      list->SetComputeRoot32BitConstants(0, 16, v, 0);
+      list->Dispatch(1, 1, 1);
+    }
+  };
+  // el primer uso de un shader reserva cosas suyas: que no cuenten como de las listas
+  record(gpu.list.Get(), 1);
+  gpu.Run();
+  return Lists(gpu, kRecordLists, [&](ID3D12GraphicsCommandList *list) { record(list, record_calls); });
+}
+
+// Como un juego que deja a la gráfica contar lo que se ve: permite miles de dibujos y al final salen unos pocos.
+int Indirect12() {
+  Twelve gpu;
+  const auto code = Compile("float4 main(uint i : SV_VertexID) : SV_Position { return float4(i & 1, i >> 1, 0, 1); }\n", "vs_5_0");
+  const auto root = Root(gpu, {0, nullptr, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE});
+  D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
+  desc.pRootSignature = root.Get(), desc.VS = {code->GetBufferPointer(), code->GetBufferSize()};
+  desc.SampleMask = ~0u, desc.SampleDesc.Count = 1;
+  desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID, desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE, desc.RasterizerState.DepthClipEnable = TRUE;
+  desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+  desc.NumRenderTargets = 1, desc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+  ComPtr<ID3D12PipelineState> pipeline;
+  TRY("CreateGraphicsPipelineState", gpu.device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pipeline)));
+  D3D12_INDIRECT_ARGUMENT_DESC what{};
+  what.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
+  const D3D12_COMMAND_SIGNATURE_DESC shape{sizeof(D3D12_DRAW_INDEXED_ARGUMENTS), 1, &what, 0};
+  ComPtr<ID3D12CommandSignature> signature;
+  TRY("CreateCommandSignature", gpu.device->CreateCommandSignature(&shape, nullptr, IID_PPV_ARGS(&signature)));
+
+  auto target = gpu.Create({D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, 64, 64, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET},
+                           D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+  const D3D12_DESCRIPTOR_HEAP_DESC one{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+  ComPtr<ID3D12DescriptorHeap> targets;
+  TRY("CreateDescriptorHeap", gpu.device->CreateDescriptorHeap(&one, IID_PPV_ARGS(&targets)));
+  const auto at = targets->GetCPUDescriptorHandleForHeapStart();
+  gpu.device->CreateRenderTargetView(target.Get(), nullptr, at);
+
+  // un búfer de subida se puede leer como argumentos: GENERIC_READ incluye INDIRECT_ARGUMENT
+  constexpr UINT count_at = 256, draws_at = 512;
+  const UINT64 bytes = draws_at + static_cast<UINT64>(indirect_max) * sizeof(D3D12_DRAW_INDEXED_ARGUMENTS);
+  auto input = gpu.Buffer(bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+  char *data = nullptr;
+  const D3D12_RANGE none{0, 0};
+  TRY("Map", input->Map(0, &none, reinterpret_cast<void **>(&data)));
+  const uint16_t corners[] = {0, 1, 2};
+  memcpy(data, corners, sizeof corners);
+  memcpy(data + count_at, &kIndirectReal, sizeof kIndirectReal);
+  for (UINT i = 0; i < indirect_max; i++) {
+    const D3D12_DRAW_INDEXED_ARGUMENTS draw{3, 1, 0, 0, 0};
+    memcpy(data + draws_at + i * sizeof draw, &draw, sizeof draw);
+  }
+  input->Unmap(0, nullptr);
+
+  auto record = [&](ID3D12GraphicsCommandList *list, UINT most) {
+    const D3D12_VIEWPORT view{0, 0, 64, 64, 0, 1};
+    const D3D12_RECT all{0, 0, 64, 64};
+    const D3D12_INDEX_BUFFER_VIEW indices{input->GetGPUVirtualAddress(), sizeof corners, DXGI_FORMAT_R16_UINT};
+    list->SetGraphicsRootSignature(root.Get());
+    list->SetPipelineState(pipeline.Get());
+    list->OMSetRenderTargets(1, &at, FALSE, nullptr);
+    list->RSSetViewports(1, &view);
+    list->RSSetScissorRects(1, &all);
+    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    list->IASetIndexBuffer(&indices);
+    list->ExecuteIndirect(signature.Get(), most, input.Get(), draws_at, input.Get(), count_at);
+  };
+  record(gpu.list.Get(), 1);
+  gpu.Run();
+  return Lists(gpu, kIndirectLists, [&](ID3D12GraphicsCommandList *list) { record(list, indirect_max); });
+}
+
 int Budget() {
   ComPtr<IDXGIFactory1> factory;
   TRY("CreateDXGIFactory1", CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
@@ -926,10 +1109,16 @@ int main(int argc, char **argv) {
     code = Shaders11();
   else if (probe == "shaders12")
     code = Shaders12();
+  else if (probe == "pipelines12")
+    code = Pipelines12();
   else if (probe == "samplers12")
     code = Samplers12();
   else if (probe == "timestamps12")
     code = Timestamps12();
+  else if (probe == "record12")
+    code = Record12();
+  else if (probe == "indirect12")
+    code = Indirect12();
   else if (probe == "budget")
     code = Budget();
   if (!code)

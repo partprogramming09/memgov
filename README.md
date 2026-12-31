@@ -13,7 +13,7 @@ It works with any layer that runs a Windows `.exe` with Direct3D 11 or 12, open 
 
 You can run it yourself or ask an AI agent to do it: *"examine the layer in this folder and tell me what it breaks"* ([how](docs/guides/use-from-an-agent.md)).
 
-**Status:** 0.6.0, an early version. The exam and the observer have run on five layers with test programs. 32-bit and ARM64 programs have been measured on one, FineWine. Only two real games have been measured. Messages are in English, or in Spanish with `MEMGOV_LANG=es`; the reports are always in English.
+**Status:** 0.7.0, an early version. The exam and the observer have run on five layers with test programs. 32-bit and ARM64 programs have been measured on one, FineWine. Only two real games have been measured. Messages are in English, or in Spanish with `MEMGOV_LANG=es`; the reports are always in English.
 
 ## How it works
 
@@ -71,6 +71,8 @@ Read it like this: when the game destroys textures, this layer gives the memory 
 | `memgov compare` | Does the game use less memory when told there is less? | two reports or more |
 | `memgov release` | Does the game release memory while playing, leaving loading out? | a report |
 | `memgov auto` | The same as `compare`, playing a recorded route by itself | yes, and `sidescreen` |
+| `memgov clean` | Removes leftover caches, temporary Wine prefixes and discarded screenshots | no |
+| `memgov live` | Opens a local web dashboard to inspect reports, timelines and A vs B comparisons | no |
 | `memgov mcp` | Lets an AI agent use the ones above, except `auto` | no |
 
 `sidescreen` is a separate tool that presses the keys and looks at the screen. It is not published yet: without it, play the route by hand twice and use `memgov compare`.

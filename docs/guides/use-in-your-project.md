@@ -86,6 +86,8 @@ Good to know:
 | `samplers12` | `breaks` | Direct3D 12 allows [2048 samplers in a heap](https://learn.microsoft.com/windows/win32/direct3d12/hardware-support). Metal on an M1 or M2 tells apart 1024 per process, and past that it samples wrong without an error. Sharing the equal ones helps; so does a warning in your log |
 | `timestamps12` | `improvable` | one Metal counter heap per query heap: a process has few. Sharing them avoids an "out of memory" that is not about memory |
 | `timestamps12` | `breaks` | a GPU time came back as 0: direct queues [always support timestamps](https://learn.microsoft.com/windows/win32/direct3d12/timing) |
+| `record12` | `improvable` | 16 lists of 50 000 dispatches ran and were let go with their allocators, and the memory stays. An allocator [may not shrink when it is reset](https://learn.microsoft.com/windows/win32/direct3d12/recording-command-lists-and-bundles), but here none is left: look at the pool behind them, and whether its free parts go back to macOS. When it `passes`, read the MB too: giving everything back does not make a huge peak small |
+| `indirect12` | `improvable` | 32 finished lists, each with one `ExecuteIndirect` of up to 8192 draws and only 8 real ones. Turning each one into a Metal indirect command buffer costs memory for the 8192, and games keep several frames of lists. Legal, but see whether the buffers can be shared once the GPU is done |
 | `budget` | `improvable` | the layer announces more memory than the Mac has, alone or adding its own and the shared: on a Mac both are the same RAM |
 | `mem_reset` | `improvable`, "once written again" | the memory came back, but macOS no longer counts it when the game writes again, so reports fall short |
 | `mem_reset` | any | Wine answers this one, not the graphics part |
@@ -142,7 +144,7 @@ To see whether a game adapts to a smaller Mac, measure it twice, the second time
 | `practice_game.exe d3d11 keep 60` | `release --from-s 15` says `barely releases` |
 | `practice_game.exe d3d11 stream 60` | `release --from-s 15` says `releases` |
 
-To check the exam itself, `python3 probes/check_exam.py --target <card> --root <installation>` runs it with 50 planted cases: layers that lie, change one pixel, never release or refuse, which must be noticed, and odd but healthy ones, which must not be blamed. It takes about 8 minutes and ends with `50 of 50 as expected`; a layer without DirectX 12 has fewer.
+To check the exam itself, `python3 probes/check_exam.py --target <card> --root <installation>` runs it with 56 planted cases: layers that lie, change one pixel, never release or refuse, which must be noticed, and odd but healthy ones, which must not be blamed. It takes about 8 minutes and ends with `50 of 50 as expected`; a layer without DirectX 12 has fewer.
 
 ### See a limit with your own eyes
 
@@ -156,7 +158,7 @@ To check the exam itself, `python3 probes/check_exam.py --target <card> --root <
 
 Add seconds to close it by itself, and a file to keep the picture: `gallery.exe samplers 10 picture.bmp`.
 
-Memory can only be read from outside a program, so three more examples start from Python. It runs a probe of the exam and a second window draws each reading:
+Memory can only be read from outside a program, so five more examples start from Python. It runs a probe of the exam and a second window draws each reading:
 
 ```sh
 WINEPREFIX=/path/to/a/prefix python3 probes/gallery.py levels --target <card> --root <installation>
@@ -167,6 +169,8 @@ WINEPREFIX=/path/to/a/prefix python3 probes/gallery.py levels --target <card> --
 | `levels` | memory while the level changes four times | orange above the line: the old level is still there when the new one arrives |
 | `shaders` | one per lap of different shaders | each one taller than the last |
 | `leaks` | one per lap of small textures, buffers, queries and lists | the same |
+| `lists` | four a second while long command lists are recorded and let go four times | orange at the end: no list is left and the memory is still there |
+| `indirect` | the same, with lists where the GPU counts the draws | orange while the game has them: they hold more than 64 MB |
 
 The grey line is what one level takes, or what the first lap left. `--dx 11` tries DirectX 11, and `--seconds` and `--picture` do the same as above. The title has the top of the scale and the verdict of that one run.
 

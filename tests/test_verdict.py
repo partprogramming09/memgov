@@ -47,6 +47,28 @@ class JudgeTest(unittest.TestCase):
                 self.assertEqual(got[0], verdict)
                 self.assertIn(why, got[1])
 
+    def test_memory_of_command_lists(self):
+        for probe, s, verdict, why in (
+                ("record12", steps(back=False, empty=40, filled=240, after=45), V.OK, "gave the memory back, 200 MB in 20 s"),
+                ("record12", steps(back=False, empty=40, filled=240, after=60), V.OK, "gave the memory back"),
+                ("record12", steps(back=False, empty=40, filled=240, after=61), V.BETTER, "keeps 21 of the 200 MB"),
+                ("record12", steps(back=False, empty=40, filled=240, slow=[240, 200, 180, 160, 140, 120]), V.UNKNOWN, "slowly"),
+                # una capa que gasta poco no tiene nada que devolver, aunque se lo quede
+                ("record12", steps(back=False, empty=40, filled=71, after=71), V.OK, "31 MB"),
+                ("record12", steps(back=False, empty=40, filled=72, after=72), V.BETTER, "keeps 32"),
+                ("indirect12", steps(back=False, empty=40, filled=103, after=103), V.OK, "63 MB"),
+                # devolverlo al soltar las listas no quita que ocupara mientras el juego las tenía
+                ("indirect12", steps(back=False, empty=40, filled=290, after=65), V.BETTER, "hold 250 MB for indirect draws while the game has them, and it gives them back"),
+                ("indirect12", steps(back=False, empty=40, filled=290, after=66), V.BETTER, "it keeps 26 MB"),
+                ("indirect12", steps(back=False, empty=40, filled=None, after=40), V.UNKNOWN, "could not be read"),
+                ("record12", {k: v for k, v in steps(back=False).items() if k != "released"}, V.UNKNOWN, "released"),
+                ("record12", {"error": {"what": "CreateCommandAllocator", "hr": 0x8007000E}}, V.UNKNOWN, "CreateCommandAllocator"),
+                ("indirect12", {"error": {"what": "CreateCommandSignature", "hr": E_NOTIMPL}}, V.ABSENT, "CreateCommandSignature")):
+            with self.subTest(probe=probe, why=why):
+                got = V.judge(probe, 256, s, 16384)
+                self.assertEqual(got[0], verdict)
+                self.assertIn(why, str(got[1]))
+
     def test_answers_that_do_not_blame_the_layer(self):
         for codes, verdict in (((0x80004001, 0x80004002, 0x887A0004, 0x80070032), V.ABSENT),
                                ((0x8007000E, 0x80070008, 0x800705AF, 0x887A0005, 0x887A0006, 0x887A0007), V.UNKNOWN)):

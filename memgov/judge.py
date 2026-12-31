@@ -7,6 +7,7 @@ from typing import NamedTuple
 from .text import t
 
 COINCIDES, APART, UNSURE = t("coincides"), t("does not coincide"), t("inconclusive")
+CAUSE_SWAP, CAUSE_DISK, CAUSE_CPU, CAUSE_WAITING = "swap", "disk", "cpu", "waiting"
 
 # Puntos de partida sin datos de juegos detrás; se revisan al medir juegos reales.
 WARMUP_FRAMES = 60
@@ -25,12 +26,14 @@ class Sample(NamedTuple):
     swap_pages: int  # traídas del swap en todo el Mac
     pressure: int
     footprint_mb: int
+    cpu_ms: float = 0.0  # tiempo de CPU acumulado del proceso (0 si no se midió)
 
 
 class Stutter(NamedTuple):
     at_ms: float
     length_ms: float
     label: str
+    cause: str | None = None
 
 
 class Verdict(NamedTuple):
@@ -64,6 +67,21 @@ def _label(window, length_ms, samples, times, chance_step):
     return UNSURE if 1 - (1 - chance_step) ** (hi - lo) > MAX_CHANCE else COINCIDES
 
 
+def _classify_cause(window, length_ms, samples, label):
+    """Clasifica qué ocurría durante el tirón cuando no coincide con swap (disco, CPU o espera)."""
+    if label == COINCIDES:
+        return CAUSE_SWAP
+    if label != APART:
+        return None
+    lo, hi = window
+    a, b = samples[lo], samples[hi]
+    if a.disk_bytes is not None and b.disk_bytes is not None and b.disk_bytes - a.disk_bytes >= length_ms * MIN_BYTES_PER_MS:
+        return CAUSE_DISK
+    if b.cpu_ms > a.cpu_ms and (b.cpu_ms - a.cpu_ms) >= length_ms * 0.5:
+        return CAUSE_CPU
+    return CAUSE_WAITING
+
+
 def judge(frames_ms: Sequence[float], samples: Sequence[Sample]) -> Verdict:
     times = [s.t_ms for s in samples]
     gaps = [b - a for a, b in zip(frames_ms, frames_ms[1:])]
@@ -75,5 +93,16 @@ def judge(frames_ms: Sequence[float], samples: Sequence[Sample]) -> Verdict:
     inside = {step for _, _, (lo, hi) in found for step in range(lo, hi)}
     calm = [_swapped(a, b, (b.t_ms - a.t_ms) * MIN_BYTES_PER_MS) for i, (a, b) in enumerate(zip(samples, samples[1:])) if i not in inside]
     chance = sum(calm) / len(calm) if calm else 0.0
-    return Verdict(len(gaps) > WARMUP_FRAMES,
-                   [Stutter(at, ms, _label(w, ms, samples, times, chance)) for at, ms, w in found], chance)
+    stutters = []
+    for at, ms, w in found:
+        lbl = _label(w, ms, samples, times, chance)
+        stutters.append(Stutter(at, ms, lbl, _classify_cause(w, ms, samples, lbl)))
+    return Verdict(len(gaps) > WARMUP_FRAMES, stutters, chance)
+
+
+def rejudge(frames_ms: Sequence[float], samples: Sequence[Sample]) -> list[dict]:
+    """Re-clasifica tirones a partir de lecturas crudas guardadas (.raw.json.gz) con la lógica actual."""
+    v = judge(frames_ms, samples)
+    first = frames_ms[0] if frames_ms else 0
+    return [{"at_s": round((s.at_ms - first) / 1000, 2), "ms": round(s.length_ms, 1), "swap": s.label, "cause": s.cause}
+            for s in v.stutters]

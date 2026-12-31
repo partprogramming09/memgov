@@ -64,7 +64,7 @@ class SessionTest(unittest.TestCase):
             with self.subTest(in_place=in_place, size=size), mock.patch.object(auto.time, "sleep"), mock.patch.object(auto, "look", return_value=[7]), \
                     mock.patch.object(auto, "screen") as screen, mock.patch.object(auto.subprocess, "run"):
                 auto.play(observer, "game.exe", (size, *route[1:]), "", "", in_place)
-                self.assertEqual(list(screen.call_args_list[0].args), ["attach", 7, *expected, "--seconds", 7200])
+                self.assertEqual(list(screen.call_args_list[0].args), ["attach", "--name", "game.exe", *expected, "--seconds", 7200])
 
     def test_sides_take_turns_going_first(self):
         self.assertEqual(order(2), ["base", "limited", "limited", "base"])

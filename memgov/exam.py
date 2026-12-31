@@ -14,10 +14,10 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor
 
 from . import FORMAT, VERSION, macos
-from .observe import close, end_launcher, on_stop, save, writable
+from .observe import close, end_launcher, measurement_lock, on_stop, save, temporary_prefix, writable
 from .profile import ProfileError, read
 from .text import cause, show, t, tr
-from .verdict import (KEPT, LAPS, OK, PROBES, UNKNOWN, MessageError, NotComparable, check, diff, exit_code, gate, judge, together)
+from .verdict import (GROUPS, KEPT, LAPS, LETS_GO, LIGHT_MB, MODES, OK, PROBES, UNKNOWN, MessageError, NotComparable, check, diff, exit_code, gate, judge, select_probes, together)
 
 EXAM = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "build", "exam.exe")
 # tipo de programa → lo que se añade al nombre del nuestro
@@ -47,8 +47,11 @@ PLAIN = {"mem_reset": t("Ordinary memory the game no longer needs"), "offer_text
          "cycles12": t("Small things made and let go hundreds of times (DX12)"),
          "shaders11": t("Different shaders made and let go (DX11)"),
          "shaders12": t("Different shaders made and let go (DX12)"),
+         "pipelines12": t("Graphics pipelines with input layouts made and let go (DX12)"),
          "samplers12": t("2048 ways of reading a texture at once (DX12)"),
          "timestamps12": t("40 query heaps for GPU times at once (DX12)"),
+         "record12": t("Long command lists recorded and let go (DX12)"),
+         "indirect12": t("Draws the GPU counts by itself, in lists the game keeps (DX12)"),
          "budget": t("How much memory it tells the game there is")}
 
 
@@ -89,6 +92,14 @@ def follow(read, wait, read_at, enough=None):
             break
         look(at[-1] + SLOW_EVERY_S)
     return seen, at
+
+
+def enough(probe, size_mb, steps):
+    """MB por debajo de los que ya devolvió todo; None si faltó alguna lectura"""
+    empty, filled = (steps.get(s, {}).get("mb", [None])[-1] for s in ("empty", "filled"))
+    if empty is None or probe in LIGHT_MB and filled is None:
+        return None
+    return empty + KEPT * (max(0, filled - empty) if probe in LIGHT_MB else size_mb)
 
 
 def wrote(pids):
@@ -192,10 +203,9 @@ def run_once(profile, root, exam, probe, size_mb, seed, timeout, stop, read_at=R
                 if step in ("done", "error"):
                     return steps, None
                 if step in ("empty", "filled", "released", "rewritten", *LAPS):
-                    found, destroys = pids(), probe.startswith("destroy")
+                    found, destroys = pids(), probe in LETS_GO
                     if step == "released":
-                        base = steps["empty"]["mb"][-1] if destroys and "empty" in steps else None
-                        message["mb"], message["at_s"] = follow(read, stop.wait, read_at, None if base is None else base + KEPT * size_mb)
+                        message["mb"], message["at_s"] = follow(read, stop.wait, read_at, enough(probe, size_mb, steps) if destroys else None)
                     elif step == "filled" and destroys:
                         # sin esperar: los restos de las rondas anteriores también son parte de lo que se mide
                         message["mb"] = [read()]
@@ -232,25 +242,35 @@ def run_once(profile, root, exam, probe, size_mb, seed, timeout, stop, read_at=R
             forget(name)
 
 
-def exam(profile, root, exe, probes, runs, size_mb, seed, timeout, stop, ram_mb, say=lambda *_: None):
+def exam(profile, root, exe, probes, runs, size_mb, seed, timeout, stop, ram_mb, say=lambda *_: None, stop_early=False):
     """→ {prueba: veredicto, motivo, quién responde y cada repetición}"""
+    seen_lock, seen_votes = threading.Lock(), {p: set() for p in probes}
+
     def one(job):
         probe, n = job
         if stop.is_set():
-            return probe, (UNKNOWN, INTERRUPTED), {}
+            return probe, (UNKNOWN, INTERRUPTED), {}, False
+        if stop_early:
+            with seen_lock:
+                if len(seen_votes[probe]) > 1:
+                    return probe, None, {}, True
         try:
             steps, why = run_once(profile, root, exe, probe, size_mb, seed + n, timeout, stop)
         except OSError as e:
             # por ejemplo, el disco lleno: se pierde esta repetición y no las que ya salieron
             steps, why = {}, cause(e)
         result = (UNKNOWN, why) if why else judge(probe, size_mb, steps, ram_mb)
+        with seen_lock:
+            seen_votes[probe].add(result[0])
         say(f"  {probe} {n + 1}/{runs}: {show(result[0])} · {show(result[1])}")
-        return probe, result, steps
+        return probe, result, steps, False
 
     out = {p: {"answers": PROBES[p], "runs": []} for p in probes}
     # por turnos: si el Mac cambia a mitad, afecta igual a todas las pruebas
     with ThreadPoolExecutor(AT_ONCE) as pool:
-        for probe, result, steps in pool.map(one, [(p, n) for n in range(runs) for p in probes]):
+        for probe, result, steps, skipped in pool.map(one, [(p, n) for n in range(runs) for p in probes]):
+            if skipped:
+                continue
             out[probe]["runs"].append({"verdict": result[0], "reason": result[1], "steps": {
                 k: {f: v for f, v in m.items() if f not in ("v", "probe", "step")} for k, m in steps.items()}})
     for p in out.values():
@@ -269,7 +289,13 @@ def table(r):
              + (" (" + tr("it answers {version}", version=r["wine_reported"]) + ")" if r["wine_reported"] else "")
              + (" · " + tr("only a hint, fewer than 3 repetitions") if r["runs"] < 3 else "")]
     for name, p in r["probes"].items():
-        lines += [f"  {show(PLAIN[name])}", f"      {show(p['verdict']).upper()} ({tr('answered by: {part}', part=show(p['answers']))}): {show(p['reason'])}"]
+        disk = ""
+        if name.startswith("shaders") and p.get("runs"):
+            wrote_mb = [run.get("steps", {}).get("lap3", {}).get("written_mb") for run in p["runs"]]
+            wrote_mb = [mb for mb in wrote_mb if isinstance(mb, int)]
+            if wrote_mb:
+                disk = " (" + tr("wrote {mb} MB to disk", mb=max(wrote_mb)) + ")"
+        lines += [f"  {show(PLAIN[name])}", f"      {show(p['verdict']).upper()} ({tr('answered by: {part}', part=show(p['answers']))}): {show(p['reason'])}{disk}"]
         if p["verdict"] != OK:
             lines.append("      " + tr("repeat: {command}", command=p["repeat"]))
     return "\n".join(lines)
@@ -283,13 +309,13 @@ def show_changes(rows, notes):
         print("  " + tr("warning: {note}", note=n))
 
 
-def compare(paths, p):
+def compare(paths, p, allow_diff=False):
     try:
         reports = []
         for path in paths:
             with open(path, encoding="utf-8") as f:
                 reports.append(json.load(f))
-        rows, notes = diff(*reports)
+        rows, notes = diff(*reports, allow_diff=allow_diff)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, NotComparable) as e:
         p.error(show(e))
     show_changes(rows, notes)
@@ -300,11 +326,11 @@ def only(report, probes):
     return {**report, "probes": {n: r for n, r in report["probes"].items() if n in probes}}
 
 
-def load_baseline(path, header, probes):
+def load_baseline(path, header, probes, allow_diff=False):
     """Se comprueba antes de medir: enterarse al final de que no era comparable costaría varios minutos."""
     with open(path, encoding="utf-8") as f:
         base = json.load(f)
-    rows, _ = diff(base, {**header, "probes": {}})
+    rows, _ = diff(base, {**header, "probes": {}}, allow_diff=allow_diff)
     gate(rows)
     if base["layer"] != header["layer"]:
         raise NotComparable(t("the baseline is of another layer ({layer}); to compare two layers use --compare", layer=base["layer"]))
@@ -329,8 +355,11 @@ def examine(argv):
     p.add_argument("--target", help=tr("card of the layer (layers/*.json)"))
     p.add_argument("--root", help=tr("folder where it is installed"))
     p.add_argument("--probe", action="append", choices=list(PROBES), help=tr("only this probe; it can be repeated"))
+    p.add_argument("--mode", choices=list(MODES), help=tr("preset of probes and repetitions: deterministic, quick, daily or precise"))
+    p.add_argument("--group", action="append", choices=sorted(set(GROUPS.values())), help=tr("only probes in this area; it can be repeated"))
+    p.add_argument("--dx", choices=("11", "12"), help=tr("only DirectX 11 or DirectX 12 probes"))
     p.add_argument("--arch", choices=list(ARCHS), default="x86_64", help=tr("kind of program: i386 examines the 32-bit part of the layer, and aarch64 the ARM64 one"))
-    p.add_argument("--runs", type=int, default=5, help=tr("1 to 50"))
+    p.add_argument("--runs", type=int, help=tr("1 to 50"))
     p.add_argument("--size-mb", type=int, default=256, help=tr("16 to 512, in steps of 16"))
     p.add_argument("--timeout", type=int, default=60,
                    help=tr("seconds the layer may go without progress, 5 to 600"))
@@ -338,12 +367,16 @@ def examine(argv):
     p.add_argument("--out", default="results/exam", help=tr("folder of the report"))
     p.add_argument("--baseline", metavar="REPORT",
                    help=tr("earlier report of this same Mac: it fails only if something got worse since"))
+    p.add_argument("--allow-diff", action="store_true",
+                   help=tr("compare even if the version of memgov, macOS or Wine differs, showing a warning"))
     a = p.parse_args(argv)
     if a.compare:
-        return compare(a.compare, p)
+        return compare(a.compare, p, allow_diff=a.allow_diff)
     if not a.target or not a.root:
         p.error(tr("--target and --root are needed"))
-    for ok, why in ((1 <= a.runs <= 50, t("{option} goes from {low} to {high}", option="--runs", low=1, high=50)),
+    runs = a.runs if a.runs is not None else (MODES[a.mode][0] if a.mode else 3)
+    stop_early = bool(a.mode and MODES[a.mode][2]) and a.runs is None
+    for ok, why in ((1 <= runs <= 50, t("{option} goes from {low} to {high}", option="--runs", low=1, high=50)),
                     (5 <= a.timeout <= 600, t("{option} goes from {low} to {high}", option="--timeout", low=5, high=600)),
                     (16 <= a.size_mb <= 512 and a.size_mb % 16 == 0, t("--size-mb goes from 16 to 512, in steps of 16")),
                     (a.seed is None or 0 <= a.seed < 1 << 31, t("{option} goes from {low} to {high}", option="--seed", low=0, high=2147483647)),
@@ -363,41 +396,56 @@ def examine(argv):
     able = offered(profile.api)
     if a.arch not in profile.arch:
         p.error(tr("the card does not say that layer runs {arch} programs", arch=a.arch))
-    probes = [n for n in PROBES if n in (a.probe or able)]
-    if not set(probes) <= set(able):
+    if a.probe and not set(a.probe) <= set(able):
         p.error(tr("the card says that layer has no DX12"))
+    probes = select_probes(able, a.probe, a.mode, a.group, a.dx)
+    if not probes:
+        p.error(tr("no probe matches those filters"))
     try:
         mac = macos.machine()
     except macos.Unreadable as e:
         p.error(show(e))
     header = {"v": FORMAT, "memgov": VERSION, "mac": mac, "layer": profile.id, "arch": a.arch, "graphics_version": profile.graphics_version,
-              "wine_version": profile.wine_version, "wine_reported": None, "size_mb": a.size_mb, "runs": a.runs, "seed": seed, "interrupted": False}
+              "wine_version": profile.wine_version, "wine_reported": None, "size_mb": a.size_mb, "runs": runs, "seed": seed, "interrupted": False}
     base = None
     if a.baseline:
         try:
-            base = load_baseline(a.baseline, header, probes)
+            base = load_baseline(a.baseline, header, probes, allow_diff=a.allow_diff)
         except (OSError, ValueError, KeyError, TypeError, AttributeError, NotComparable) as e:
             p.error(f"--baseline: {show(e)}")
     try:
         writable(a.out)
     except OSError as e:
         p.error(f"--out: {show(e)}")
-    print(f"{profile.id}: " + tr("{n} probes × {runs}, seed {seed}", n=len(probes), runs=a.runs, seed=seed), flush=True)
-    results = exam(profile, root, program(a.arch), probes, a.runs, a.size_mb, seed, a.timeout, stop, mac["ram_mb"],
-                   lambda text: print(text, flush=True))
+    print(f"{profile.id}: " + tr("{n} probes × {runs}, seed {seed}", n=len(probes), runs=runs, seed=seed), flush=True)
+    try:
+        with measurement_lock(), temporary_prefix(root, dict(os.environ)) as run_env:
+            old_prefix = os.environ.get("WINEPREFIX")
+            if "WINEPREFIX" in run_env and run_env["WINEPREFIX"] != old_prefix:
+                os.environ["WINEPREFIX"] = run_env["WINEPREFIX"]
+            try:
+                results = exam(profile, root, program(a.arch), probes, runs, a.size_mb, seed, a.timeout, stop, mac["ram_mb"],
+                               lambda text: print(text, flush=True), stop_early=stop_early)
+            finally:
+                if old_prefix is None:
+                    os.environ.pop("WINEPREFIX", None)
+                else:
+                    os.environ["WINEPREFIX"] = old_prefix
+    except (OSError, subprocess.SubprocessError) as e:
+        p.error(show(e))
     ours = os.path.join(os.path.dirname(os.path.dirname(EXAM)), "layers", os.path.basename(a.target))
     card = f"layers/{os.path.basename(a.target)}" if os.path.realpath(a.target) == os.path.realpath(ours) else "<card>"
     arch = "" if a.arch == "x86_64" else f"--arch {a.arch} "
     for name, r in results.items():
         r["repeat"] = (f"python3 -m memgov.exam --target {card} --root <installation> "
-                       f"{arch}--probe {name} --runs {a.runs} --size-mb {a.size_mb} --timeout {a.timeout} --seed {seed}")
+                       f"{arch}--probe {name} --runs {runs} --size-mb {a.size_mb} --timeout {a.timeout} --seed {seed}")
     report = {**header, "wine_reported": wine_reported(results), "interrupted": stop.is_set(), "probes": results}
     path = save(a.out, profile.id, report)
     print(table(report) + "\n  " + tr("report: {path}", path=path))
     if base is None:
         return exit_code([r["verdict"] for r in results.values()])
     try:
-        rows, notes = diff(base, report)
+        rows, notes = diff(base, report, allow_diff=a.allow_diff)
     except NotComparable as e:
         p.error(f"--baseline: {show(e)}")
     code, worse, unclear = gate(rows)

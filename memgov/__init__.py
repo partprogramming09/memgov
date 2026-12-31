@@ -7,6 +7,6 @@ if sys.version_info < (3, 12):
     # 1 significaría que la capa incumple
     sys.exit(2)
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 # versión del formato de los informes: sube cuando un cambio rompe a quien los lee
 FORMAT = 2

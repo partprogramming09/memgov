@@ -11,6 +11,8 @@ COMMANDS = {"doctor": t("says whether this Mac is ready to measure, and what is 
             "compare": t("compares reports of a game without and with a memory limit"),
             "release": t("says whether a game releases memory while it is played"),
             "auto": t("plays a route by itself and compares (needs sidescreen)"),
+            "clean": t("removes leftover caches, temporary Wine prefixes and discarded screenshots"),
+            "live": t("opens a local web dashboard to view reports and live measurements"),
             "mcp": t("lets an AI agent use all of this (it is the agent who starts it)")}
 
 

@@ -27,7 +27,7 @@ class DoctorTest(unittest.TestCase):
         return path
 
     def states(self, launch=sys.executable, env=None, **changes):
-        healthy = {"machine": lambda: "arm64", "system": lambda: "Darwin", "pressure": lambda: 1, "free": lambda: 100 << 30}
+        healthy = {"machine": lambda: "arm64", "system": lambda: "Darwin", "pressure": lambda: 1, "swap": lambda: 0, "free": lambda: 100 << 30}
         env = {"WINEPREFIX": self.tmp.name} if env is None else env
         return [(s, what) for s, what, _ in doctor.checks(self.card(launch), "/", env, **{**healthy, **changes}) if s != "ok"]
 
@@ -36,6 +36,7 @@ class DoctorTest(unittest.TestCase):
 
     def test_names_what_is_wrong(self):
         for changes, state, word in (({"machine": lambda: "x86_64"}, "missing", "Apple Silicon"), ({"pressure": lambda: 2}, "warning", "memory"),
+                                     ({"swap": lambda: 5000}, "warning", "swap"),
                                      ({"free": lambda: 0}, "warning", "disk"), ({"env": {}}, "warning", "WINEPREFIX of its own"),
                                      ({"env": {"WINEPREFIX": "/nada"}}, "warning", "already created"), ({"launch": "{root}/nada/wine"}, "missing", "opens the layer")):
             with self.subTest(word):
